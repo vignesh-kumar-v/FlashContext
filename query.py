@@ -1,37 +1,36 @@
 #!/usr/bin/env python3
-"""
-RAG Query Script: Retrieve chunks from Qdrant and generate answers via glm-5.2:cloud.
+"""RAG query path: retrieve → rerank → generate.
+
+Retrieval and reranking live in ``backend.retrieval`` / ``backend.rerank``; this
+module owns prompting and generation, and keeps a CLI for quick local checks.
 
 Workflow:
-1. Take user query
-2. Check if Qdrant has relevant chunks; if not, run fetch_and_index pipeline
-3. Embed query via Hugging Face Inference API
-4. Search Qdrant for top-k relevant chunks
-5. Build prompt with retrieved context
-6. Generate response via glm-5.2:cloud (Ollama)
+1. Embed the query (same model used at index time).
+2. Vector-search Qdrant for RETRIEVE_TOP_K candidates.
+3. Cross-encoder rerank down to RERANK_TOP_N, capped per paper for diversity.
+4. Build a prompt in the configured grounding mode.
+5. Generate via Ollama (streaming or not).
 """
 
+from __future__ import annotations
+
+import logging
 import os
 import sys
-import json
-import logging
-from pathlib import Path
-from dotenv import load_dotenv
-from huggingface_hub import InferenceClient
-from qdrant_client import QdrantClient
-import requests
 
-load_dotenv()
-
-# --- Configuration ---
-OLLAMA_BASE = os.getenv("OLLAMA_BASE", "http://localhost:11434")
-LLM_MODEL = "glm-5.2:cloud"
-EMBED_MODEL = "sentence-transformers/all-MiniLM-L6-v2"
-QDRANT_URL = os.getenv("QDRANT_URL", "")
-QDRANT_PATH = Path(__file__).parent / "qdrant_storage"
-COLLECTION_PREFIX = "papers"
-TOP_K = 5
-# --- End Configuration ---
+from backend.config import (
+    LLM_MODEL,
+    RERANK_TOP_N,
+    RETRIEVE_TOP_K,
+    collection_name,
+)
+from backend.llm import generate, generate_stream
+from backend.retrieval import (
+    detect_topic_shift,
+    format_sources,
+    get_qdrant_client,
+    retrieve,
+)
 
 logging.basicConfig(
     level=logging.INFO,
@@ -40,162 +39,130 @@ logging.basicConfig(
 )
 log = logging.getLogger(__name__)
 
-_hf_client = None
+# "enrich" — answer freely, context is supplementary (the product default).
+# "strict" — answer only from context, cite sources, admit gaps. This is the
+#            mode where "hallucination rate" is a well-defined measurement, so
+#            the eval harness uses it.
+GROUNDING_MODE = os.getenv("GROUNDING_MODE", "enrich").strip().lower()
+
+__all__ = [
+    "search_qdrant",
+    "retrieve",
+    "build_prompt",
+    "generate_response",
+    "generate_response_stream",
+    "detect_topic_shift",
+    "format_sources",
+]
 
 
-def _get_hf_client() -> InferenceClient:
-    global _hf_client
-    if _hf_client is None:
-        token = os.getenv("HF_TOKEN")
-        if not token:
-            raise ValueError("HF_TOKEN not found in .env file")
-        _hf_client = InferenceClient(token=token)
-    return _hf_client
+def search_qdrant(
+    query: str,
+    session_id: str = "default",
+    top_k: int = RETRIEVE_TOP_K,
+    top_n: int = RERANK_TOP_N,
+    **kwargs,
+) -> list[dict]:
+    """Retrieve reranked chunks. Kept as the name the Celery tasks import."""
+    return retrieve(query, session_id=session_id, top_k=top_k, top_n=top_n, **kwargs)
 
 
-def embed_query(text: str) -> list[float]:
-    client = _get_hf_client()
-    result = client.feature_extraction(text, model=EMBED_MODEL)
-    if hasattr(result, "tolist"):
-        result = result.tolist()
-    if isinstance(result, list) and len(result) > 0 and isinstance(result[0], list):
-        return result[0]
-    if isinstance(result, list) and isinstance(result[0], (int, float)):
-        return result
-    raise ValueError(f"Unexpected embedding format: {type(result)}")
-
-
-def _get_qdrant_client() -> QdrantClient:
-    if QDRANT_URL:
-        return QdrantClient(url=QDRANT_URL)
-    return QdrantClient(path=str(QDRANT_PATH))
-
-
-def search_qdrant(query: str, session_id: str = "default", top_k: int = TOP_K) -> list[dict]:
-    client = _get_qdrant_client()
-    collection_name = f"{COLLECTION_PREFIX}_{session_id}"
-    emb = embed_query(query)
-    results = client.query_points(
-        collection_name, query=emb, limit=top_k, with_payload=True
-    )
-    chunks = []
-    for r in results.points:
-        chunks.append({
-            "score": r.score,
-            "title": r.payload.get("title", "Unknown"),
-            "section": r.payload.get("source_section", "Unknown"),
-            "text": r.payload.get("text", ""),
-        })
-    return chunks
-
-
-def detect_topic_shift(chunks: list[dict]) -> bool:
-    """Return True if the top chunk scores are low, indicating a topic shift."""
-    if not chunks:
-        return True
-    top_scores = [c["score"] for c in chunks[:3]]
-    avg = sum(top_scores) / len(top_scores)
-    return avg < 0.25
-
-
-def build_prompt(query: str, chunks: list[dict]) -> str:
-    context_parts = []
+def _format_context(chunks: list[dict]) -> str:
+    parts = []
     for i, c in enumerate(chunks):
-        context_parts.append(
-            f"[Source {i+1}] Title: {c['title']}\n"
-            f"Section: {c['section']}\n"
-            f"Content: {c['text']}"
+        header = f"[Source {i + 1}] {c.get('title', 'Unknown')}"
+        if c.get("year"):
+            header += f" ({c['year']})"
+        parts.append(
+            f"{header}\n"
+            f"Section: {c.get('section', 'Unknown')}\n"
+            f"Content: {c.get('text', '')}"
         )
-    context = "\n\n".join(context_parts)
+    return "\n\n".join(parts)
 
+
+_ENRICH_INSTRUCTIONS = (
+    "You are a helpful research assistant. Answer the user's question using your "
+    "own knowledge and expertise. The provided context below contains relevant "
+    "research papers — use it to enrich your answer when it helps, but do not "
+    "limit yourself to it. If the user asks for code, write it. If they ask for "
+    "explanations, provide them. Be thorough and helpful.\n\n"
+    "When a claim does come from the context, cite it inline as [1], [2], etc., "
+    "matching the source numbers below.\n\n"
+    "IMPORTANT: Never start your answer with phrases like 'Based on the provided "
+    "context' or 'According to the context'. Just answer directly and naturally."
+)
+
+_STRICT_INSTRUCTIONS = (
+    "You are a precise research assistant. Answer the user's question using ONLY "
+    "the context below. Every factual claim you make must be supported by the "
+    "context, and you must cite the supporting source inline as [1], [2], etc.\n\n"
+    "If the context does not contain enough information to answer, say exactly "
+    "what is missing rather than filling the gap from memory. Do not speculate "
+    "and do not introduce facts, numbers, or citations that are not in the "
+    "context.\n\n"
+    "IMPORTANT: Never start your answer with phrases like 'Based on the provided "
+    "context' or 'According to the context'. Just answer directly and naturally."
+)
+
+
+def build_prompt(query: str, chunks: list[dict], mode: str | None = None) -> str:
+    mode = (mode or GROUNDING_MODE).lower()
+    instructions = _STRICT_INSTRUCTIONS if mode == "strict" else _ENRICH_INSTRUCTIONS
     return (
-        "You are a helpful research assistant. Answer the user's question using your "
-        "own knowledge and expertise. The provided context below contains relevant "
-        "research papers — use it to enrich your answer when it helps, but do not "
-        "limit yourself to it. If the user asks for code, write it. If they ask for "
-        "explanations, provide them. Be thorough and helpful.\n\n"
-        "IMPORTANT: Never start your answer with phrases like 'Based on the provided context' "
-        "or 'According to the context'. Just answer directly and naturally.\n\n"
-        f"Context:\n{context}\n\n"
+        f"{instructions}\n\n"
+        f"Context:\n{_format_context(chunks)}\n\n"
         f"Question: {query}\n\n"
         "Answer:"
     )
 
 
-def generate_response(prompt: str) -> str:
-    resp = requests.post(
-        f"{OLLAMA_BASE}/api/generate",
-        json={"model": LLM_MODEL, "prompt": prompt, "stream": False},
-        timeout=120,
-    )
-    resp.raise_for_status()
-    return resp.json()["response"].strip()
+def generate_response(prompt: str, model: str = LLM_MODEL) -> str:
+    return generate(prompt, model=model)
 
 
-def generate_response_stream(prompt: str):
-    """Stream tokens from Ollama as they are generated."""
-    resp = requests.post(
-        f"{OLLAMA_BASE}/api/generate",
-        json={"model": LLM_MODEL, "prompt": prompt, "stream": True},
-        timeout=300,
-        stream=True,
-    )
-    resp.raise_for_status()
-    for line in resp.iter_lines():
-        if line:
-            try:
-                data = json.loads(line)
-                token = data.get("response", "")
-                if token:
-                    yield token
-                if data.get("done"):
-                    break
-            except json.JSONDecodeError:
-                continue
+def generate_response_stream(prompt: str, model: str = LLM_MODEL):
+    yield from generate_stream(prompt, model=model)
 
 
 def _qdrant_has_data(session_id: str = "default") -> bool:
     try:
-        client = _get_qdrant_client()
-        collection_name = f"{COLLECTION_PREFIX}_{session_id}"
-        info = client.get_collection(collection_name)
-        return info.points_count > 0
-    except Exception:
+        info = get_qdrant_client().get_collection(collection_name(session_id))
+        return (info.points_count or 0) > 0
+    except Exception:  # noqa: BLE001
         return False
 
 
 def main():
-    if len(sys.argv) > 1:
-        query = " ".join(sys.argv[1:])
-    else:
-        query = input("Enter your query: ").strip()
-
+    query = " ".join(sys.argv[1:]) if len(sys.argv) > 1 else input("Enter your query: ").strip()
     if not query:
         print("No query provided.")
         sys.exit(1)
 
-    log.info(f"Query: {query}")
+    log.info("Query: %s", query)
 
     if not _qdrant_has_data():
-        log.info("First query — populating DB with relevant papers (this will take a moment)...")
+        log.info("First query — populating DB with relevant papers (this takes a moment)...")
         from fetch_and_index import run_pipeline
+
         run_pipeline(query)
     else:
         log.info("DB already populated — searching directly...")
 
-    log.info("Searching Qdrant for relevant chunks...")
+    log.info("Retrieving (top_k=%d) and reranking (top_n=%d)...", RETRIEVE_TOP_K, RERANK_TOP_N)
     chunks = search_qdrant(query)
     if not chunks:
         print("No relevant chunks found in the database.")
         sys.exit(1)
 
-    log.info(f"Found {len(chunks)} relevant chunks:")
+    log.info("Kept %d chunks after reranking:", len(chunks))
     for i, c in enumerate(chunks):
-        log.info(f"  [{i+1}] {c['title'][:60]} (score: {c['score']:.4f})")
+        moved = c.get("vector_rank")
+        arrow = f" (was #{moved + 1} by vector)" if moved is not None else ""
+        log.info("  [%d] %s — rerank %.4f%s", i + 1, c["title"][:60], c["score"], arrow)
 
-    log.info("Building prompt and generating response...")
-    prompt = build_prompt(query, chunks)
-    response = generate_response(prompt)
+    log.info("Building prompt (%s mode) and generating response...", GROUNDING_MODE)
+    response = generate_response(build_prompt(query, chunks))
 
     print("\n" + "=" * 60)
     print("ANSWER")
@@ -205,7 +172,10 @@ def main():
 
     print("\nSources:")
     for i, c in enumerate(chunks):
-        print(f"  [{i+1}] {c['title']} (score: {c['score']:.4f})")
+        print(
+            f"  [{i + 1}] {c['title']} "
+            f"(rerank: {c['score']:.4f}, vector: {c.get('vector_score', 0):.4f})"
+        )
 
 
 if __name__ == "__main__":

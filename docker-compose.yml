@@ -1,3 +1,25 @@
+x-backend: &backend
+  build: .
+  env_file:
+    - path: .env
+      required: false
+  environment:
+    - REDIS_BROKER_URL=redis://redis:6379/0
+    - REDIS_BACKEND_URL=redis://redis:6379/1
+    - QDRANT_URL=http://qdrant:6333
+    - OLLAMA_BASE=http://host.docker.internal:11434
+    - HF_HOME=/opt/models
+  volumes:
+    - downloaded_papers:/app/downloaded_papers
+    - model_cache:/opt/models
+  extra_hosts:
+    - "host.docker.internal:host-gateway"
+  depends_on:
+    redis:
+      condition: service_healthy
+    qdrant:
+      condition: service_started
+
 services:
   redis:
     image: redis:7-alpine
@@ -16,36 +38,15 @@ services:
       - qdrant_data:/qdrant/storage
 
   worker:
-    build: .
+    <<: *backend
     command: celery -A backend.celery_app worker --loglevel=info --pool=solo
-    env_file: .env
-    environment:
-      - REDIS_BROKER_URL=redis://redis:6379/0
-      - REDIS_BACKEND_URL=redis://redis:6379/1
-      - QDRANT_URL=http://qdrant:6333
-      - OLLAMA_BASE=http://host.docker.internal:11434
-    volumes:
-      - downloaded_papers:/app/downloaded_papers
-    depends_on:
-      redis:
-        condition: service_healthy
 
   api:
-    build: .
+    <<: *backend
     ports:
       - "8000:8000"
-    env_file: .env
-    environment:
-      - REDIS_BROKER_URL=redis://redis:6379/0
-      - REDIS_BACKEND_URL=redis://redis:6379/1
-      - QDRANT_URL=http://qdrant:6333
-      - OLLAMA_BASE=http://host.docker.internal:11434
-    volumes:
-      - downloaded_papers:/app/downloaded_papers
-    depends_on:
-      redis:
-        condition: service_healthy
 
 volumes:
   qdrant_data:
   downloaded_papers:
+  model_cache:

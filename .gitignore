@@ -1,5 +1,7 @@
 # Internal docs (not for public repo)
 BUG_REPORT.md
+PROJECT_UNDERSTANDING.md
+further_additions.md
 
 # Node
 node_modules/
@@ -14,6 +16,10 @@ __pycache__/
 *.egg-info/
 .venv/
 venv/
+
+# Eval artefacts. The judge cache is machine-local and disposable; the eval set
+# and reports are committed so published numbers are reproducible.
+evaluation/.cache/
 
 # Data / generated
 downloaded_papers/

@@ -1,0 +1,33 @@
+{
+  "metadata": {
+    "note": "Format reference only — NOT a measured eval set. Generate the real one from your own indexed corpus with `make eval-set`, which writes eval_set.json alongside this file.",
+    "session": "example",
+    "generated": 3
+  },
+  "items": [
+    {
+      "question": "What retrieval quality gain does cross-encoder reranking provide over BM25 alone on the MS MARCO passage ranking task?",
+      "ground_truth": "Reranking the BM25 candidate list with a BERT cross-encoder raises MRR@10 from 0.187 to 0.365 on the MS MARCO passage ranking task.",
+      "source_paper": "Passage Re-ranking with BERT",
+      "source_section": "Results",
+      "kind": "factual",
+      "metadata": {"paper_id": "1901.04085"}
+    },
+    {
+      "question": "How does a bi-encoder architecture make dense retrieval over millions of passages computationally feasible?",
+      "ground_truth": "A bi-encoder embeds questions and passages independently, so passage vectors can be precomputed and indexed offline and the query only requires one forward pass plus an approximate nearest-neighbour lookup.",
+      "source_paper": "Dense Passage Retrieval for Open-Domain Question Answering",
+      "source_section": "Method",
+      "kind": "method",
+      "metadata": {"paper_id": "2004.04906"}
+    },
+    {
+      "question": "What is the main computational trade-off that prevents cross-encoders from being used as a first-stage retriever?",
+      "ground_truth": "A cross-encoder must run a full transformer forward pass for every query-document pair, so scoring an entire corpus is prohibitively expensive; it is therefore applied only to a shortlist produced by a cheaper first-stage retriever.",
+      "source_paper": "Passage Re-ranking with BERT",
+      "source_section": "Discussion",
+      "kind": "comparative",
+      "metadata": {"paper_id": "1901.04085"}
+    }
+  ]
+}

@@ -1,0 +1,677 @@
+{
+  "metadata": {
+    "session": "default",
+    "requested": 50,
+    "generated": 65,
+    "unanswerable": 15,
+    "seed": 13,
+    "papers": 28
+  },
+  "items": [
+    {
+      "question": "What batch size was used for fine-tuning rerankers on the OR-QuAC and QReCC datasets?",
+      "ground_truth": "",
+      "source_paper": "Dialog Inpainting: Turning Documents into Dialogs",
+      "source_section": "D. Detailed Experimental Setup",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2205.09073",
+        "held_out": true
+      }
+    },
+    {
+      "question": "What was a big concern regarding the potential limitations of Dense Retrieval (DR) when starting research in that area, and what did the researchers actually find in the losing cases?",
+      "ground_truth": "A big concern was that DR fails completely and retrieves documents not related to the query's information needs at all. However, in the losing cases, the researchers found that many times it is not that DR fails completely.",
+      "source_paper": "APPROXIMATE NEAREST NEIGHBOR NEGATIVE CON- TRASTIVE LEARNING FOR DENSE TEXT RETRIEVAL",
+      "source_section": "13",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2007.00808"
+      }
+    },
+    {
+      "question": "What parameters are used to parametrize the objective that specifically corrupts contiguous, randomly-spaced spans of tokens?",
+      "ground_truth": "This objective can be parametrized by the proportion of tokens to be corrupted and the total number of corrupted spans.",
+      "source_paper": "Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer",
+      "source_section": "x2x3y1y2.Preﬁx LM",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "1910.10683"
+      }
+    },
+    {
+      "question": "How were few-shot exemplars selected for the Date Understanding and Sports Understanding tasks from BIG-bench?",
+      "ground_truth": "The two BIG-bench tasks do not have training sets, so the first ten examples in the evaluation set were selected as few-shot exemplars and the numbers are reported on the rest of the evaluation set.",
+      "source_paper": "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models",
+      "source_section": "4Commonsense Reasoning",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2201.11903"
+      }
+    },
+    {
+      "question": "In what year did the Roman Emperor Constantine the Great make Sunday a day of rest from labor?",
+      "ground_truth": "In 321 AD, the Roman Emperor Constantine the Great made Sunday a day of rest from labor.",
+      "source_paper": "CRITIQUE THROUGH SELF-REFLECTION",
+      "source_section": "DFULL LIST OF INSTRUCTIONS AND DEMONSTRATIONS FOR GPT-4",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2310.11511"
+      }
+    },
+    {
+      "question": "What retriever is used in the open-book setting for In-Context Retrieval-Augmented Language Models?",
+      "ground_truth": "DPR (Karpukhin et al., 2020) is used as the retriever.",
+      "source_paper": "In-Context Retrieval-Augmented Language Models",
+      "source_section": "Unknown / Page 10",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2302.00083"
+      }
+    },
+    {
+      "question": "What prior work is compared against to demonstrate that the entity representations for the open-domain question answering system are of high quality?",
+      "ground_truth": "",
+      "source_paper": "Entities as Experts: Sparse Memory Access with Entity Supervision",
+      "source_section": "arXiv:2004.07202v2  [cs.CL]  6 Oct 2020",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2004.07202",
+        "held_out": true
+      }
+    },
+    {
+      "question": "What is the name of the proposed pipeline that improves the retrieval-augmented large language model from the perspective of query rewriting?",
+      "ground_truth": "The proposed pipeline is called Rewrite-Retrieve-Read.",
+      "source_paper": "Query Rewriting for Retrieval-Augmented Large Language Models",
+      "source_section": "arXiv:2305.14283v3  [cs.CL]  23 Oct 2023",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2305.14283"
+      }
+    },
+    {
+      "question": "What is the trade-off observed when increasing the number of languages used for pre-training the mContriever model?",
+      "ground_truth": "Increasing the number of languages considered for pre-training generally deteriorates performance.",
+      "source_paper": "Unsupervised Dense Information Retrieval with Contrastive Learning",
+      "source_section": "5Multilingual retrieval",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2112.09118"
+      }
+    },
+    {
+      "question": "How can a large language model be used to automatically generate chains of thought?",
+      "ground_truth": "An idea is to use a large language model to automatically generate chains of thought via prompting (and potentially optimize this over a validation set).",
+      "source_paper": "Chain-of-Thought Prompting Elicits Reasoning in Large Language Models",
+      "source_section": "17",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2201.11903"
+      }
+    },
+    {
+      "question": "What is the trade-off regarding robustness for the approach referenced in Xiong et al. (2020) and Reimers & Gurevych (2019) across different learning settings?",
+      "ground_truth": "The approach generally improves robustness in the context of zero-shot transfer or few-shot learning, while having no impact on other settings.",
+      "source_paper": "Unsupervised Dense Information Retrieval with Contrastive Learning",
+      "source_section": "3Method",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2112.09118"
+      }
+    },
+    {
+      "question": "How many iterations was \"BERTbase (our training)\" trained for using the same loss function as ColBERT to allow for a more direct comparison of the results?",
+      "ground_truth": "\"BERTbase (our training)\" was trained for 200k iterations with the same loss function as ColBERT.",
+      "source_paper": "ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT",
+      "source_section": "4.2Qality–Cost Tradeoﬀ: Top-k Re-ranking",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2004.12832"
+      }
+    },
+    {
+      "question": "In the HyDE system, what role does the encoder function f play when processing documents?",
+      "ground_truth": "The encoder function f serves as a lossy compressor that outputs dense vectors, where the extra details are filtered and left out from the vector. It further grounds the hypothetical vector to the actual corpus and the real documents.",
+      "source_paper": "Precise Zero-Shot Dense Retrieval without Relevance Labels",
+      "source_section": "arXiv:2212.10496v1  [cs.IR]  20 Dec 2022",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2212.10496"
+      }
+    },
+    {
+      "question": "What entity does EAE incorrectly link the car model 'Jimmy' to in the TriviaQA Unfiltered dev set examples?",
+      "ground_truth": "",
+      "source_paper": "Entities as Experts: Sparse Memory Access with Entity Supervision",
+      "source_section": "References",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2004.07202",
+        "held_out": true
+      }
+    },
+    {
+      "question": "In the human evaluations of SELF-RAG outputs, how many samples were taken from PopQA and Bio results?",
+      "ground_truth": "50 samples were sampled from PopQA and Bio results.",
+      "source_paper": "CRITIQUE THROUGH SELF-REFLECTION",
+      "source_section": "5RESULTS AND ANALYSIS",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2310.11511"
+      }
+    },
+    {
+      "question": "In the retrieval-augmented large language model framework where the reader performs reading comprehension and prediction with few-shot in-context learning, which specific frozen LLMs are adopted as the reader?",
+      "ground_truth": "The reader adopts ChatGPT (gpt-3.5-turbo) and Vicuna-13B.",
+      "source_paper": "Query Rewriting for Retrieval-Augmented Large Language Models",
+      "source_section": "arXiv:2305.14283v3  [cs.CL]  23 Oct 2023",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2305.14283"
+      }
+    },
+    {
+      "question": "How does HyDE capture the concept of relevance compared to dense retrievers and self-attentive re-rankers?",
+      "ground_truth": "While dense retrievers consider vector similarities and self-attentive re-rankers regression scores, the concept of relevance in HyDE is captured by an NLG model and the language generation process.",
+      "source_paper": "Precise Zero-Shot Dense Retrieval without Relevance Labels",
+      "source_section": "arXiv:2212.10496v1  [cs.IR]  20 Dec 2022",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2212.10496"
+      }
+    },
+    {
+      "question": "Who are the authors of the paper titled 'Colbert-prf: Semantic pseudo-relevance feedback for dense passage and document retrieval'?",
+      "ground_truth": "",
+      "source_paper": "Demonstrate–Search–Predict:  Composing retrieval and language models for knowledge-intensive NLP",
+      "source_section": "References",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2212.14024",
+        "held_out": true
+      }
+    },
+    {
+      "question": "What keys of a completion are the generated text extracted into when using a Template to produce a prompt with a chain-of-thought rationale and an answer?",
+      "ground_truth": "",
+      "source_paper": "Demonstrate–Search–Predict:  Composing retrieval and language models for knowledge-intensive NLP",
+      "source_section": "2. DEMONSTRATE–SEARCH–PREDICT",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2212.14024",
+        "held_out": true
+      }
+    },
+    {
+      "question": "How many training triplets from the dataset by Dor et al. are used to train SBERT for one epoch using the Triplet Objective?",
+      "ground_truth": "",
+      "source_paper": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
+      "source_section": "arXiv:1908.10084v1  [cs.CL]  27 Aug 2019",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "1908.10084",
+        "held_out": true
+      }
+    },
+    {
+      "question": "How were the 50 Wikipedia pages selected for the WikiEval dataset, and what was ChatGPT asked to do with them?",
+      "ground_truth": "The 50 Wikipedia pages covering events since the start of 2022 were selected by prioritising those with recent edits, and ChatGPT was asked to suggest a question for each page that can be answered based on its introductory section.",
+      "source_paper": "Ragas: Automated Evaluation of Retrieval Augmented Generation",
+      "source_section": "arXiv:2309.15217v2  [cs.CL]  28 Apr 2025",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2309.15217"
+      }
+    },
+    {
+      "question": "In the REPLUG LSR training process, what supervision signals are used to train the retriever?",
+      "ground_truth": "The retriever is trained using the output of a frozen language model as supervision signals.",
+      "source_paper": "REPLUG: Retrieval-Augmented Black-Box Language Models",
+      "source_section": "5. Training Setup",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2301.12652"
+      }
+    },
+    {
+      "question": "What is the artificial data set size limit used in the first variant of pre-training a model on an examples-proportional mixture before fine-tuning it on individual supervised tasks?",
+      "ground_truth": "The artificial data set size limit is K = 219.",
+      "source_paper": "Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer",
+      "source_section": "x2x3y1y2.Preﬁx LM",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "1910.10683"
+      }
+    },
+    {
+      "question": "How do Retrieval-Augmented Generation (RAG) and fine-tuning (FT) work together to enhance a model's capabilities?",
+      "ground_truth": "RAG and FT are not mutually exclusive and can complement each other, enhancing a model’s capabilities at different levels. In some instances, their combined use may lead to optimal performance.",
+      "source_paper": "Retrieval-Augmented Generation for Large Language Models: A Survey",
+      "source_section": "arXiv:2312.10997v5  [cs.CL]  27 Mar 2024",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2312.10997"
+      }
+    },
+    {
+      "question": "Why was the BERT re-ranker for TREC-CAR pre-trained on only half of Wikipedia instead of the full Wikipedia?",
+      "ground_truth": "Models were pre-trained on the full Wikipedia, and therefore they have seen, although in an unsupervised way, Wikipedia documents that are used in the test set of TREC-CAR. To avoid this leak of test data into training, the BERT re-ranker was pre-trained only on the half of Wikipedia used by TREC-CAR’s training set.",
+      "source_paper": "PASSAGE RE-RANKING WITH BERT",
+      "source_section": "3EXPERIMENTS",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "1901.04085"
+      }
+    },
+    {
+      "question": "What limitation did neural ranking models face when compared to classical IR techniques on the TREC-CAR dataset, and what two ingredients enabled progress on the passage ranking task?",
+      "ground_truth": "TREC-CAR, at least in part, prevented the neural ranking models from being successful when compared to more classical IR techniques. Progress on the passage ranking task was enabled by the MS MARCO passage ranking dataset, which contains one million queries from real users and their respective relevant passages annotated by humans, and BERT, a powerful general purpose natural language processing model.",
+      "source_paper": "PASSAGE RE-RANKING WITH BERT",
+      "source_section": "1INTRODUCTION",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "1901.04085"
+      }
+    },
+    {
+      "question": "What three open-domain conversational QA retrieval benchmarks are used to evaluate the impact of WikiDialog and WebDialog on ConvQA retrieval systems?",
+      "ground_truth": "",
+      "source_paper": "Dialog Inpainting: Turning Documents into Dialogs",
+      "source_section": "5. Evaluation",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2205.09073",
+        "held_out": true
+      }
+    },
+    {
+      "question": "How does Retrieval-Augmented Language Model pre-training (REALM) compare to state-of-the-art models for explicit and implicit knowledge storage on Open-domain Question Answering benchmarks?",
+      "ground_truth": "REALM outperforms all previous methods by a significant margin of 4-16% absolute accuracy on three popular Open-QA benchmarks. It also provides qualitative benefits such as interpretability and modularity.",
+      "source_paper": "REALM: Retrieval-Augmented Language Model Pre-Training",
+      "source_section": "REALM: Retrieval-Augmented Language Model Pre-Training",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2002.08909"
+      }
+    },
+    {
+      "question": "How does the Attention Sum Reader differ from ReasoNet in its approach to picking answers from a context?",
+      "ground_truth": "The Attention Sum Reader is a simple model that uses attention to directly pick the answer from the context, whereas ReasoNet also relies on attention but is a dynamic multi-turn model that attempts to exploit and reason over the relation among questions, contexts, and answers.",
+      "source_paper": "MS MARCO: A Human Generated MAchine Reading COmprehension Dataset",
+      "source_section": "5The benchmarking results",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "1611.09268"
+      }
+    },
+    {
+      "question": "What is the average F1 score and standard deviation of the baseline model on the CB task, and how many examples are in its validation set?",
+      "ground_truth": "On the CB task, the baseline model had an average F1 score of 91.22 with a standard deviation of 3.237. The CB validation set contains only 56 examples.",
+      "source_paper": "Exploring the Limits of Transfer Learning with a Unified Text-to-Text Transformer",
+      "source_section": "is grazing in a field.\"T5",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "1910.10683"
+      }
+    },
+    {
+      "question": "What are the two weaknesses of ICT pretraining?",
+      "ground_truth": "First, ICT pretraining is computationally intensive and it is not completely clear that regular sentences are good surrogates of questions in the objective function. Second, because the context encoder is not ﬁne-tuned using pairs of questions and answers, the corresponding representations could be suboptimal.",
+      "source_paper": "Dense Passage Retrieval for Open-Domain Question Answering",
+      "source_section": "Unknown / Page 2",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2004.04906"
+      }
+    },
+    {
+      "question": "How many bits per dimension are ColBERTv2 embeddings compressed to by default?",
+      "ground_truth": "Unless otherwise stated, ColBERTv2 embeddings are compressed to b = 2 bits per dimension.",
+      "source_paper": "ColBERTv2: Effective and Efﬁcient Retrieval via Lightweight Late Interaction",
+      "source_section": "arXiv:2112.01488v3  [cs.IR]  10 Jul 2022",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2112.01488"
+      }
+    },
+    {
+      "question": "What is the MRR@10 of the main re-ranking ColBERT model [E] on the validation set of MS MARCO?",
+      "ground_truth": "The main re-ranking ColBERT model [E] has an MRR@10 of 34.9%.",
+      "source_paper": "ColBERT: Efficient and Effective Passage Search via Contextualized Late Interaction over BERT",
+      "source_section": "4.4Ablation Studies",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2004.12832"
+      }
+    },
+    {
+      "question": "What type of encoder is the reranker initialized from when training the derived-dialogs model?",
+      "ground_truth": "",
+      "source_paper": "Dialog Inpainting: Turning Documents into Dialogs",
+      "source_section": "C. Retrieval models",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2205.09073",
+        "held_out": true
+      }
+    },
+    {
+      "question": "How do Retrieval-Augmented Generation (RAG) models compare to BART regarding hallucination, factual correctness, and generation diversity, and what were the results of a human evaluation comparing BART and RAG-Token on Jeopardy question generation?",
+      "ground_truth": "RAG models hallucinate less and generate factually correct text more often than BART, and RAG generations are more diverse than BART generations. In a human evaluation over 452 pairs of generations from BART and RAG-Token, evaluators indicated that RAG was more factual in 42.7% of cases, BART was more factual in 7.1% of cases, and both were factual in 17% of cases.",
+      "source_paper": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+      "source_section": "4Results",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2005.11401"
+      }
+    },
+    {
+      "question": "Which dataset is used as the development dataset for the multi-hop QA task in the open-domain \"fullwiki\" setting?",
+      "ground_truth": "",
+      "source_paper": "Demonstrate–Search–Predict:  Composing retrieval and language models for knowledge-intensive NLP",
+      "source_section": "3. Evaluation",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2212.14024",
+        "held_out": true
+      }
+    },
+    {
+      "question": "What intermediate values does the `annotate` primitive cache when the user-defined transformation function returns an example rather than None?",
+      "ground_truth": "",
+      "source_paper": "Demonstrate–Search–Predict:  Composing retrieval and language models for knowledge-intensive NLP",
+      "source_section": "2. DEMONSTRATE–SEARCH–PREDICT",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2212.14024",
+        "held_out": true
+      }
+    },
+    {
+      "question": "In evaluating the claim \"Soyuz was part of the American space program\", what is the difference in the reasoning and final answers between the CoT approach and the approach that uses Search actions?",
+      "ground_truth": "The CoT approach reasons that Soyuz is a Russian spacecraft, the American space program is NASA, and NASA and Russia have worked together on the International Space Station, resulting in the answer SUPPORTS. The approach using Search actions finds that the observations do not mention the American space program or Soyuz, resulting in the answer NOT ENOUGH INFO.",
+      "source_paper": "REACT: SYNERGIZING REASONING AND ACTING IN LANGUAGE MODELS",
+      "source_section": "Published as a conference paper at ICLR 2023",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2210.03629"
+      }
+    },
+    {
+      "question": "What learning rate, batch size, and number of training steps were used for fine-tuning the model on the WebQuestions dataset?",
+      "ground_truth": "",
+      "source_paper": "Entities as Experts: Sparse Memory Access with Entity Supervision",
+      "source_section": "References",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2004.07202",
+        "held_out": true
+      }
+    },
+    {
+      "question": "In the context of reading comprehension and Open-QA tasks, what is provided during the reading comprehension task, and which model sizes are compared in the T5 generation-based baseline to measure the effect of model size?",
+      "ground_truth": "The reading comprehension task provides a context document. The T5 generation-based baseline compares against the Base, Large, and even larger 11-billion parameter model to measure the effect of model size.",
+      "source_paper": "REALM: Retrieval-Augmented Language Model Pre-Training",
+      "source_section": "4. Experiments",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2002.08909"
+      }
+    },
+    {
+      "question": "In text retrieval, how does the accuracy and efficiency of ANCE compare to an interaction-based BERT Reranker?",
+      "ground_truth": "ANCE retrieval nearly matches the accuracy of the cascade IR with interaction-based BERT Reranker. At the same time, DR with standard batching provides a 100x speed up compared to BERT Rerank, a natural benefit from the Siamese network and pre-computable document encoding.",
+      "source_paper": "APPROXIMATE NEAREST NEIGHBOR NEGATIVE CON- TRASTIVE LEARNING FOR DENSE TEXT RETRIEVAL",
+      "source_section": "6EVALUATION RESULTS",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2007.00808"
+      }
+    },
+    {
+      "question": "How do the commonly used approaches for deriving fixed-size sentence embeddings from BERT, such as averaging the output layer or using the first token's output, compare in performance to averaging GloVe embeddings?",
+      "ground_truth": "",
+      "source_paper": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
+      "source_section": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "1908.10084",
+        "held_out": true
+      }
+    },
+    {
+      "question": "In the Retrieval-Augmented Generation model, how are the latent documents provided by the Dense Passage Retriever marginalized?",
+      "ground_truth": "The latent documents are marginalized with a top-K approximation, either on a per-output basis, assuming the same document is responsible for all tokens, or on a per-token basis, where different documents are responsible for different tokens.",
+      "source_paper": "Retrieval-Augmented Generation for Knowledge-Intensive NLP Tasks",
+      "source_section": "arXiv:2005.11401v4  [cs.CL]  12 Apr 2021",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2005.11401"
+      }
+    },
+    {
+      "question": "What is the name of the dataset introduced by Byrne et al. that is described as being toward a realistic and diverse dialog dataset?",
+      "ground_truth": "",
+      "source_paper": "Dialog Inpainting: Turning Documents into Dialogs",
+      "source_section": "References",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2205.09073",
+        "held_out": true
+      }
+    },
+    {
+      "question": "How does the manipulation of input context length differ from the manipulation of the position of relevant information in the multi-document question answering experiment?",
+      "ground_truth": "The input context length is controlled by changing the number of documents in the input context, whereas the position of the relevant information is controlled by changing the order of the documents to place the relevant document at the beginning, middle, or end of the context.",
+      "source_paper": "Lost in the Middle: How Language Models Use Long Contexts",
+      "source_section": "Unknown / Page 2",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2307.03172"
+      }
+    },
+    {
+      "question": "How do extended-context models compare to non-extended counterparts in using their input context, and what synthetic task evaluates this basic retrieval ability?",
+      "ground_truth": "Extended-context models are not necessarily better than their non-extended counterparts at using their input context. The basic retrieval ability is evaluated using a synthetic key-value retrieval task, where the inputs are a string-serialized JSON object with k key-value pairs of unique, randomly-generated UUIDs and a key within the aforementioned JSON object.",
+      "source_paper": "Lost in the Middle: How Language Models Use Long Contexts",
+      "source_section": "Unknown / Page 6",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2307.03172"
+      }
+    },
+    {
+      "question": "How do Large Language Models serve as effective knowledge stores and how can they be further improved?",
+      "ground_truth": "With the growing size of Large Language Models, they serve standalone as very effective knowledge stores, with facts encoded within their parameters, and models can be further improved with fine-tuning on downstream tasks.",
+      "source_paper": "RAPTOR: RECURSIVE ABSTRACTIVE PROCESSING FOR TREE-ORGANIZED RETRIEVAL",
+      "source_section": "1INTRODUCTION",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2401.18059"
+      }
+    },
+    {
+      "question": "How can retrieval-augmented strategies be used with LLMs that are only available through APIs?",
+      "ground_truth": "Recent work has suggested that simply adding retrieved documents to the input of a standard LM can work well, thus making it possible to use retrieval-augmented strategies in combination with LLMs that are only available through APIs.",
+      "source_paper": "Ragas: Automated Evaluation of Retrieval Augmented Generation",
+      "source_section": "Ragas: Automated Evaluation of Retrieval Augmented Generation",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2309.15217"
+      }
+    },
+    {
+      "question": "How does ColBERT efficiently apply its model for first-stage retrieval while benefiting from the effectiveness of modeling fine-grained interactions?",
+      "ground_truth": "ColBERT uses postponed token-level interactions to efficiently apply the model for first-stage retrieval, benefiting of the effectiveness of modeling fine-grained interactions, at the cost of storing embeddings for each (sub)term.",
+      "source_paper": "SPLADE v2: Sparse Lexical and Expansion Model for Information Retrieval",
+      "source_section": "arXiv:2109.10086v1  [cs.IR]  21 Sep 2021",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2109.10086"
+      }
+    },
+    {
+      "question": "What type of text passages was found to perform better in both retrieval and final QA accuracy compared to natural paragraphs in experiments with a dense passage retriever?",
+      "ground_truth": "Using fixed-length passages performs better in both retrieval and final QA accuracy.",
+      "source_paper": "Dense Passage Retrieval for Open-Domain Question Answering",
+      "source_section": "Unknown / Page 2",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2004.04906"
+      }
+    },
+    {
+      "question": "Due to the length limitations of transformer-based networks in the BEIR benchmark, how many word pieces from each document are used in the experiments across all neural architectures?",
+      "ground_truth": "Due to the length limitations of transformer-based networks, only the first 512 word pieces within all documents are used in the experiments across all neural architectures.",
+      "source_paper": "BEIR: A Heterogeneous Benchmark for Zero-shot Evaluation of Information Retrieval Models",
+      "source_section": "4Experimental Setup",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2104.08663"
+      }
+    },
+    {
+      "question": "What example is given of a sensitive characteristic that a model might overemphasize in a generated question when it is not the intended focus of the passage?",
+      "ground_truth": "",
+      "source_paper": "Dialog Inpainting: Turning Documents into Dialogs",
+      "source_section": "G. Studying Sensitive Language in the Dataset",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "2205.09073",
+        "held_out": true
+      }
+    },
+    {
+      "question": "How does adaptive retrieval function in Retrieval-Augmented Generation (RAG) systems?",
+      "ground_truth": "Adaptive retrieval enables the RAG system to autonomously determine whether external knowledge retrieval is necessary and when to stop retrieval and generation, often utilizing LLM-generated special tokens for control.",
+      "source_paper": "Retrieval-Augmented Generation for Large Language Models: A Survey",
+      "source_section": "arXiv:2312.10997v5  [cs.CL]  27 Mar 2024",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2312.10997"
+      }
+    },
+    {
+      "question": "What percentage of retrieved nodes in RAPTOR's collapsed tree retrieval come from non-leaf nodes, and what does this indicate about the tree structure?",
+      "ground_truth": "Between 18.5% to 57% of the retrieved nodes come from non-leaf nodes. This reveals the importance of RAPTOR's multi-layered tree structure, as a significant percentage of nodes are retrieved from the first and second layers rather than the leaf nodes.",
+      "source_paper": "RAPTOR: RECURSIVE ABSTRACTIVE PROCESSING FOR TREE-ORGANIZED RETRIEVAL",
+      "source_section": "IANALYSIS OF DIFFERENT LAYERS ON RAPTOR’S PERFORMANCE",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2401.18059"
+      }
+    },
+    {
+      "question": "How does instruction fine-tuning affect the worst-case performance disparity of MPT-30B models, and how does the absolute performance of MPT-30B-Instruct compare to the base model?",
+      "ground_truth": "Instruction fine-tuning slightly reduces the worst-case performance disparity from nearly 10% between the base model best- and worst-case performance to around 4%. The absolute performance of MPT-30B-Instruct is uniformly higher than that of MPT-30B, though their overall performance trends are similar.",
+      "source_paper": "Lost in the Middle: How Language Models Use Long Contexts",
+      "source_section": "Unknown / Page 9",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2307.03172"
+      }
+    },
+    {
+      "question": "What standard format does BEIR introduce to convert existing datasets into an easy universal data format?",
+      "ground_truth": "BEIR introduces a standard format consisting of a corpus, queries, and qrels.",
+      "source_paper": "BEIR: A Heterogeneous Benchmark for Zero-shot Evaluation of Information Retrieval Models",
+      "source_section": "4",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2104.08663"
+      }
+    },
+    {
+      "question": "How is modest data augmentation implemented when fine-tuning for the SQuAD dataset?",
+      "ground_truth": "The modest data augmentation is implemented by first fine-tuning on TriviaQA before fine-tuning on SQuAD.",
+      "source_paper": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+      "source_section": "arXiv:1810.04805v2  [cs.CL]  24 May 2019",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "1810.04805"
+      }
+    },
+    {
+      "question": "How many random seeds and epochs were used to train the BERT systems evaluated on the STS benchmark test set?",
+      "ground_truth": "",
+      "source_paper": "Sentence-BERT: Sentence Embeddings using Siamese BERT-Networks",
+      "source_section": "arXiv:1908.10084v1  [cs.CL]  27 Aug 2019",
+      "kind": "unanswerable",
+      "metadata": {
+        "paper_id": "1908.10084",
+        "held_out": true
+      }
+    },
+    {
+      "question": "How is the retrieval likelihood of each retrieved document approximated when computing it over a corpus?",
+      "ground_truth": "Ideally, the retrieval likelihood is computed by marginalizing over all the documents in the corpus D, which is intractable in practice. Therefore, the retrieval likelihood is approximated by only marginalizing over the retrieved documents D′.",
+      "source_paper": "REPLUG: Retrieval-Augmented Black-Box Language Models",
+      "source_section": "4. REPLUG LSR: Training the DenseRetriever",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2301.12652"
+      }
+    },
+    {
+      "question": "Why does the collapsed tree retrieval approach consistently perform better than the tree traversal approach when tested on 20 stories from the QASPER dataset?",
+      "ground_truth": "The collapsed tree approach is better because it offers greater flexibility by searching through all the nodes simultaneously, retrieving information at the correct level of granularity for a given question. In comparison, tree traversal keeps a constant ratio of higher-order thematic information to granular details regardless of the question.",
+      "source_paper": "RAPTOR: RECURSIVE ABSTRACTIVE PROCESSING FOR TREE-ORGANIZED RETRIEVAL",
+      "source_section": "3METHODS",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2401.18059"
+      }
+    },
+    {
+      "question": "How does the MS MARCO dataset's approach to answer generation and question sourcing differ from the method used by Dunn et al. with Jeopardy questions?",
+      "ground_truth": "While the method by Dunn et al. produces answers that are short exact spans of text averaging between 1-2 tokens, MS MARCO focuses more on longer natural language answer generation. Furthermore, MS MARCO's questions correspond to Bing search queries instead of trivia questions.",
+      "source_paper": "MS MARCO: A Human Generated MAchine Reading COmprehension Dataset",
+      "source_section": "2Related work",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "1611.09268"
+      }
+    },
+    {
+      "question": "How does the reasoning used to support the claim that Nikolaj Coster-Waldau worked with the Fox Broadcasting Company differ from the reasoning used to refute the claim that Stranger Things is set in Bloomington, Indiana?",
+      "ground_truth": "To support the claim, the reasoning notes that Nikolaj William Coster-Waldau appeared in the 2009 Fox television film Virtuality, so he has worked with the Fox Broadcasting Company. To refute the second claim, the reasoning states that Stranger Things is in the fictional town of Hawkins, Indiana, not in Bloomington, Indiana.",
+      "source_paper": "REACT: SYNERGIZING REASONING AND ACTING IN LANGUAGE MODELS",
+      "source_section": "C.2FEVER",
+      "kind": "comparative",
+      "metadata": {
+        "paper_id": "2210.03629"
+      }
+    },
+    {
+      "question": "How is the contrastive ranking loss formulated when using in-batch negatives sampling for training first-stage rankers?",
+      "ground_truth": "Given a query in a batch, a positive document, a hard negative document, and a set of negative documents in the batch (positive documents from other queries), a contrastive loss is used. It can be interpreted as the maximization of the probability of the positive document being relevant among the positive, hard negative, and in-batch negative documents.",
+      "source_paper": "SPLADE v2: Sparse Lexical and Expansion Model for Information Retrieval",
+      "source_section": "3.1SPLADE",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "2109.10086"
+      }
+    },
+    {
+      "question": "What technique does ColBERTv2 use to reduce its storage cost on the representational side?",
+      "ground_truth": "On the representational side, ColBERTv2 focuses on reducing the storage cost using residual compression.",
+      "source_paper": "ColBERTv2: Effective and Efﬁcient Retrieval via Lightweight Late Interaction",
+      "source_section": "arXiv:2112.01488v3  [cs.IR]  10 Jul 2022",
+      "kind": "factual",
+      "metadata": {
+        "paper_id": "2112.01488"
+      }
+    },
+    {
+      "question": "What are the two categories of natural language processing tasks that language model pre-training has been shown to improve, and what is the goal of sentence-level tasks?",
+      "ground_truth": "Language model pre-training improves sentence-level tasks, such as natural language inference and paraphrasing, as well as token-level tasks, such as named entity recognition and question answering. Sentence-level tasks aim to predict the relationships between sentences by analyzing them holistically.",
+      "source_paper": "BERT: Pre-training of Deep Bidirectional Transformers for Language Understanding",
+      "source_section": "Language Understanding",
+      "kind": "method",
+      "metadata": {
+        "paper_id": "1810.04805"
+      }
+    }
+  ]
+}

@@ -1,0 +1,12 @@
+-r requirements.txt
+
+pytest>=8.0.0
+pytest-asyncio>=0.24.0
+
+# Optional: cross-check the eval with the official RAGAS implementation
+# (`python -m evaluation.run_eval --backend ragas`). The native backend in
+# evaluation/metrics.py implements the same metric definitions and needs none
+# of this.
+# ragas>=0.2.0
+# datasets>=3.0.0
+# langchain-community>=0.3.0

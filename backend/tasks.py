@@ -1,18 +1,42 @@
-import sys
 import json
+import logging
+import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).parent.parent))
 
 import redis
+
 from backend.celery_app import celery_app
 from backend.config import REDIS_BROKER_URL
-from fetch_and_index import run_pipeline, add_papers_to_collection
-from query import search_qdrant, build_prompt, generate_response_stream, detect_topic_shift
+from backend.retrieval import CollectionMissing, detect_topic_shift, format_sources
+from fetch_and_index import add_papers_to_collection, run_pipeline
+from query import build_prompt, generate_response_stream, search_qdrant
+
+log = logging.getLogger(__name__)
 
 
 def _get_redis():
     return redis.from_url(REDIS_BROKER_URL)
+
+
+def _publish(r, session_id: str, payload: dict):
+    r.publish(f"stream:{session_id}", json.dumps(payload))
+
+
+def _fail(r, session_id: str, query: str, error: str) -> dict:
+    _publish(
+        r,
+        session_id,
+        {"done": True, "answer": None, "sources": [], "error": error},
+    )
+    return {
+        "status": "error",
+        "query": query,
+        "answer": None,
+        "sources": [],
+        "error": error,
+    }
 
 
 @celery_app.task(bind=True, name="backend.tasks.run_scraping_job")
@@ -26,38 +50,66 @@ def run_scraping_job(self, query: str, session_id: str = "default"):
 
 @celery_app.task(bind=True, name="backend.tasks.run_rag_query")
 def run_rag_query(self, query: str, session_id: str = "default"):
-    self.update_state(state="PROGRESS", meta={"step": "searching_qdrant", "detail": "Searching knowledge base..."})
+    r = _get_redis()
+
+    def progress(step: str, detail: str):
+        # Mirrored to both transports: Celery state for the REST pollers, and
+        # Redis pub/sub because that is the only channel the streaming
+        # WebSocket path listens on.
+        self.update_state(state="PROGRESS", meta={"step": step, "detail": detail})
+        _publish(r, session_id, {"progress": {"step": step, "detail": detail}})
+
+    progress("searching_qdrant", "Searching knowledge base...")
     try:
         chunks = search_qdrant(query, session_id=session_id)
-    except Exception as e:
-        error_msg = f"Failed to search Qdrant: {e}"
-        r = _get_redis()
-        r.publish(f"stream:{session_id}", json.dumps({"done": True, "answer": None, "sources": [], "error": error_msg}))
-        return {"status": "error", "query": query, "answer": None, "sources": [], "error": error_msg}
+    except CollectionMissing as e:
+        log.info("Query against un-indexed session %r", session_id)
+        return _fail(r, session_id, query, str(e))
+    except Exception as e:  # noqa: BLE001
+        log.exception("Retrieval failed")
+        return _fail(r, session_id, query, f"Failed to search the knowledge base: {e}")
+
     if not chunks:
-        r = _get_redis()
-        r.publish(f"stream:{session_id}", json.dumps({"done": True, "answer": None, "sources": [], "error": "No relevant chunks found"}))
+        _publish(
+            r,
+            session_id,
+            {
+                "done": True,
+                "answer": None,
+                "sources": [],
+                "error": "No relevant chunks found",
+            },
+        )
         return {"status": "no_results", "query": query, "answer": None, "sources": []}
 
-    sources = [{"title": c["title"], "score": c["score"]} for c in chunks]
+    sources = format_sources(chunks)
+    reranker = chunks[0].get("reranker", "none")
+    progress("reranking", f"Reranked {len(chunks)} sources ({reranker})")
 
-    self.update_state(state="PROGRESS", meta={"step": "generating_response", "detail": "Generating answer..."})
+    progress("generating_response", "Generating answer...")
     prompt = build_prompt(query, chunks)
 
-    r = _get_redis()
-    channel = f"stream:{session_id}"
     full_response = ""
+    try:
+        for token in generate_response_stream(prompt):
+            full_response += token
+            _publish(r, session_id, {"token": token})
+    except Exception as e:  # noqa: BLE001
+        log.exception("Generation failed")
+        return _fail(r, session_id, query, f"Generation failed: {e}")
 
-    for token in generate_response_stream(prompt):
-        full_response += token
-        r.publish(channel, json.dumps({"token": token}))
-
-    r.publish(channel, json.dumps({"done": True, "answer": full_response, "sources": sources}))
+    _publish(r, session_id, {"done": True, "answer": full_response, "sources": sources})
 
     if detect_topic_shift(chunks):
+        log.info("Topic shift detected — scheduling background refresh")
         background_refresh.delay(query, session_id=session_id)
 
-    return {"status": "completed", "query": query, "answer": full_response, "sources": sources}
+    return {
+        "status": "completed",
+        "query": query,
+        "answer": full_response,
+        "sources": sources,
+    }
 
 
 @celery_app.task(bind=True, name="backend.tasks.background_refresh")
@@ -65,5 +117,7 @@ def background_refresh(self, query: str, session_id: str = "default"):
     def on_progress(step, detail):
         self.update_state(state="PROGRESS", meta={"step": step, "detail": detail})
 
-    add_papers_to_collection(query, session_id=session_id, count=3, progress_callback=on_progress)
+    add_papers_to_collection(
+        query, session_id=session_id, count=3, progress_callback=on_progress
+    )
     return {"status": "completed", "query": query, "session_id": session_id}

@@ -2,7 +2,10 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 
-const API_WS = "ws://localhost:8000/ws";
+const API_WS =
+  import.meta.env.VITE_API_WS || `ws://${window.location.hostname}:8000/ws`;
+const API_HTTP =
+  import.meta.env.VITE_API_HTTP || `http://${window.location.hostname}:8000`;
 
 function generateId() {
   return Math.random().toString(36).slice(2, 10);
@@ -14,6 +17,9 @@ const STEP_LABELS = {
   downloading_pdfs: "Downloading relevant papers",
   initializing_qdrant: "Initializing vector DB",
   chunking_storing: "Chunking & embedding",
+  searching_qdrant: "Searching knowledge base",
+  reranking: "Reranking sources",
+  generating_response: "Generating answer",
   done: "Done",
   error: "Error",
 };
@@ -24,6 +30,9 @@ const STEP_ICONS = {
   downloading_pdfs: "⬇️",
   initializing_qdrant: "🗄️",
   chunking_storing: "🧩",
+  searching_qdrant: "🔎",
+  reranking: "🎯",
+  generating_response: "✍️",
   done: "✅",
   error: "❌",
 };
@@ -217,13 +226,15 @@ function renderLatex(text) {
     const first = matches.reduce((earliest, m) =>
       !earliest || m.match.index < earliest.match.index ? m : earliest);
 
-    if (first.match.index > 0) {
-      parts.push(<span key={key++}>{remaining.slice(0, first.match.index)}</span>);
+    const { match, isDisplay } = first;
+
+    if (match.index > 0) {
+      parts.push(<span key={key++}>{remaining.slice(0, match.index)}</span>);
     }
 
     try {
-      const html = katex.renderToString(first.match[1], {
-        displayMode: first.isDisplay,
+      const html = katex.renderToString(match[1], {
+        displayMode: isDisplay,
         throwOnError: false,
       });
       parts.push(
@@ -285,6 +296,56 @@ function CodeBlock({ language, code }) {
       <pre className="px-4 py-3 bg-gray-900/60 overflow-x-auto text-xs leading-relaxed">
         <code className="font-mono text-gray-300">{code}</code>
       </pre>
+    </div>
+  );
+}
+
+function SourceList({ sources }) {
+  if (!sources || sources.length === 0) return null;
+
+  return (
+    <div className="mt-2 space-y-1">
+      <p className="text-xs text-gray-500 font-medium mb-1">
+        Sources
+        {sources[0]?.reranker && sources[0].reranker !== "none" && (
+          <span className="ml-1.5 text-gray-600">
+            · reranked by {sources[0].reranker}
+          </span>
+        )}
+      </p>
+      {sources.map((s, i) => {
+        // vector_rank is the position this chunk held before reranking, so a
+        // positive delta means the cross-encoder pulled it up the list.
+        const promotion =
+          typeof s.vector_rank === "number" ? s.vector_rank - i : 0;
+        return (
+          <div
+            key={i}
+            className="glass rounded-lg px-3 py-1.5 text-xs flex items-center justify-between gap-2"
+          >
+            <span className="text-gray-300 truncate min-w-0">
+              <span className="text-gray-600 mr-1.5">[{i + 1}]</span>
+              {s.title}
+              {s.section && s.section !== "Unknown" && (
+                <span className="text-gray-600"> · {s.section}</span>
+              )}
+            </span>
+            <span className="flex items-center gap-1.5 shrink-0">
+              {promotion > 0 && (
+                <span
+                  className="text-emerald-400/80 font-mono"
+                  title={`Promoted ${promotion} place${promotion > 1 ? "s" : ""} by reranking`}
+                >
+                  ↑{promotion}
+                </span>
+              )}
+              <span className="text-rose-400 font-mono">
+                {typeof s.score === "number" ? s.score.toFixed(3) : "—"}
+              </span>
+            </span>
+          </div>
+        );
+      })}
     </div>
   );
 }
@@ -353,102 +414,122 @@ export default function App() {
     }
   }, [status, session?.dbReady]);
 
+  // Append to whichever session sent the message, reading the freshest state.
+  // Rebuilding the array from a captured `session` would drop anything that
+  // landed while the request was in flight.
+  const appendMessage = useCallback((targetId, message) => {
+    setSessions((prev) => {
+      const target = prev[targetId];
+      if (!target) return prev;
+      return {
+        ...prev,
+        [targetId]: { ...target, messages: [...target.messages, message] },
+      };
+    });
+  }, []);
+
   const sendMessage = useCallback(
     (type, query) => {
       if (!query.trim() || status !== "idle") return;
 
-      const msgId = generateId();
-      updateSession({ messages: [...session.messages, { id: msgId, role: "user", content: query }], showWelcome: false });
+      const targetId = activeSession;
+      appendMessage(targetId, { id: generateId(), role: "user", content: query });
+      updateSession({ showWelcome: false });
+
       setInput("");
       setStatus(type === "scrape" ? "scraping" : "querying");
       setProgress(null);
       setStreamingText("");
       setStreamingSources(null);
 
+      const finish = () => {
+        setStatus("idle");
+        setProgress(null);
+        setStreamingText("");
+        setStreamingSources(null);
+      };
+
       const ws = new WebSocket(API_WS);
       wsRef.current = ws;
 
       ws.onopen = () => {
-        ws.send(JSON.stringify({ type, query, session_id: sessionId }));
+        ws.send(JSON.stringify({ type, query, session_id: targetId }));
       };
 
       ws.onmessage = (e) => {
-        const data = JSON.parse(e.data);
+        let data;
+        try {
+          data = JSON.parse(e.data);
+        } catch {
+          return;
+        }
 
         if (data.token) {
           setStreamingText((prev) => prev + data.token);
-        } else if (data.status === "PROGRESS") {
+          return;
+        }
+
+        if (data.status === "PROGRESS") {
           setProgress(data.progress);
-        } else if (data.status === "SUCCESS") {
+          return;
+        }
+
+        if (data.status === "SUCCESS") {
           if (type === "scrape") {
-            updateSession({
-              dbReady: true,
-              messages: [
-                ...session.messages,
-                { id: msgId, role: "user", content: query },
-                {
-                  id: generateId(),
-                  role: "assistant",
-                  content: "Papers fetched and indexed. You can now ask questions about this topic.",
-                  sources: null,
-                },
-              ],
+            setSessions((prev) =>
+              prev[targetId] ? { ...prev, [targetId]: { ...prev[targetId], dbReady: true } } : prev
+            );
+            appendMessage(targetId, {
+              id: generateId(),
+              role: "assistant",
+              content:
+                "Papers fetched and indexed. You can now ask questions about this topic.",
+              sources: null,
             });
           } else {
-            const result = data.result;
-            updateSession({
-              messages: [
-                ...session.messages,
-                { id: msgId, role: "user", content: query },
-                {
-                  id: generateId(),
-                  role: "assistant",
-                  content: result.answer || streamingText,
-                  sources: result.sources || [],
-                },
-              ],
-            });
-            setStreamingText("");
-            setStreamingSources(null);
-          }
-          setStatus("idle");
-          setProgress(null);
-          ws.close();
-        } else if (data.status === "FAILURE" || data.status === "ERROR") {
-          updateSession({
-            messages: [
-              ...session.messages,
-              { id: msgId, role: "user", content: query },
-              {
+            const result = data.result || {};
+            setStreamingText((current) => {
+              appendMessage(targetId, {
                 id: generateId(),
                 role: "assistant",
-                content: `Error: ${data.result?.error || "Something went wrong"}`,
-                sources: null,
-              },
-            ],
+                content: result.answer || current,
+                sources: result.sources || [],
+              });
+              return "";
+            });
+          }
+          finish();
+          ws.close();
+          return;
+        }
+
+        if (data.status === "FAILURE" || data.status === "ERROR") {
+          appendMessage(targetId, {
+            id: generateId(),
+            role: "assistant",
+            content: `Error: ${data.result?.error || "Something went wrong"}`,
+            sources: null,
           });
-          setStatus("idle");
-          setProgress(null);
-          setStreamingText("");
+          finish();
           ws.close();
         }
       };
 
       ws.onerror = () => {
-        updateSession({
-          messages: [
-            ...session.messages,
-            { id: msgId, role: "user", content: query },
-            { id: generateId(), role: "assistant", content: "Connection error. Is the backend running?", sources: null },
-          ],
+        appendMessage(targetId, {
+          id: generateId(),
+          role: "assistant",
+          content: "Connection error. Is the backend running?",
+          sources: null,
         });
-        setStatus("idle");
-        setProgress(null);
-        setStreamingText("");
+        finish();
       };
     },
-    [status, sessionId, session, updateSession, streamingText]
+    [status, activeSession, appendMessage, updateSession]
   );
+
+  // Don't leave a socket open when the tab unmounts mid-answer.
+  useEffect(() => () => wsRef.current?.close(), []);
 
   const handleScrape = () => sendMessage("scrape", input);
   const handleQuery = () => sendMessage("query", input);
@@ -498,9 +579,22 @@ function Header({ sessionId, dbReady, onNewSession, sessions, activeSession, onS
   const [sessionsPulse, setSessionsPulse] = useState(false);
   const [showSessions, setShowSessions] = useState(() => Object.keys(sessions).length > 1);
   
+  const [config, setConfig] = useState(null);
+
   const newSessionBtnRef = useRef(null);
   const sessionsBtnRef = useRef(null);
   const sessionList = Object.values(sessions);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_HTTP}/config`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((c) => !cancelled && c && setConfig(c))
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const handleNewSession = () => {
     if (!newSessionBtnRef.current || animating) {
@@ -601,6 +695,15 @@ function Header({ sessionId, dbReady, onNewSession, sessions, activeSession, onS
       </div>
       
       <div className="flex items-center gap-3 text-sm">
+        {config?.rerank_enabled && (
+          <span
+            className="hidden sm:flex glass rounded-full px-3 py-1.5 text-[10px] text-gray-400 items-center gap-1.5"
+            title={`Reranker: ${config.rerank_model}\nRetrieve top-${config.retrieve_top_k}, keep top-${config.rerank_top_n}`}
+          >
+            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 pulse-dot" />
+            rerank {config.retrieve_top_k}→{config.rerank_top_n}
+          </span>
+        )}
         {sessionList.length > 1 && showSessions && (
           <div className="relative">
             <button
@@ -679,7 +782,7 @@ function ChatArea({ messages, status, progress, chatRef, showWelcome, streamingT
         status === "scraping" ? (
           <ProgressCard status={status} progress={progress} />
         ) : (
-          <LoadingBubble />
+          <LoadingBubble progress={progress} />
         )
       )}
     </main>
@@ -749,17 +852,7 @@ function Message({ msg }) {
         >
           <div className="whitespace-pre-wrap">{isUser ? msg.content : renderContent(msg.content)}</div>
         </div>
-        {msg.sources && msg.sources.length > 0 && (
-          <div className="mt-2 space-y-1">
-            <p className="text-xs text-gray-500 font-medium mb-1">Sources</p>
-            {msg.sources.map((s, i) => (
-              <div key={i} className="glass rounded-lg px-3 py-1.5 text-xs flex items-center justify-between">
-                <span className="text-gray-300 truncate mr-2">{s.title}</span>
-                <span className="text-rose-400 font-mono shrink-0">{s.score.toFixed(3)}</span>
-              </div>
-            ))}
-          </div>
-        )}
+        <SourceList sources={msg.sources} />
       </div>
     </div>
   );
@@ -787,17 +880,7 @@ function StreamingMessage({ text, sources }) {
             }}
           />
         </div>
-        {sources && sources.length > 0 && (
-          <div className="mt-2 space-y-1">
-            <p className="text-xs text-gray-500 font-medium mb-1">Sources</p>
-            {sources.map((s, i) => (
-              <div key={i} className="glass rounded-lg px-3 py-1.5 text-xs flex items-center justify-between">
-                <span className="text-gray-300 truncate mr-2">{s.title}</span>
-                <span className="text-rose-400 font-mono shrink-0">{s.score.toFixed(3)}</span>
-              </div>
-            ))}
-          </div>
-        )}
+        <SourceList sources={sources} />
       </div>
     </div>
   );
@@ -865,7 +948,10 @@ function ProgressCard({ status, progress }) {
   );
 }
 
-function LoadingBubble() {
+function LoadingBubble({ progress }) {
+  const step = progress?.step;
+  const label = (step && STEP_LABELS[step]) || "Searching & generating";
+
   return (
     <div className="flex gap-3 slide-up">
       <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 to-rose-600 flex items-center justify-center shrink-0 mt-0.5">
@@ -875,7 +961,13 @@ function LoadingBubble() {
         </svg>
       </div>
       <div className="glass rounded-2xl px-4 py-3">
-        <p className="text-sm text-gray-300">Searching & generating...</p>
+        <p className="text-sm text-gray-300 flex items-center gap-2">
+          <span>{step ? STEP_ICONS[step] : "⏳"}</span>
+          <span>{label}...</span>
+        </p>
+        {progress?.detail && (
+          <p className="text-xs text-rose-400 mt-1">{progress.detail}</p>
+        )}
       </div>
     </div>
   );

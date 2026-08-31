@@ -1,15 +1,38 @@
 import asyncio
 import json
+import logging
+
 import redis.asyncio as redis_lib
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, Field
 from celery.result import AsyncResult
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.middleware.cors import CORSMiddleware
+from pydantic import BaseModel, Field
 
 from backend.celery_app import celery_app
-from backend.tasks import run_scraping_job, run_rag_query
-from backend.config import REDIS_BROKER_URL
+from backend.config import (
+    EMBED_MODEL,
+    EMBEDDING_PROVIDER,
+    LLM_MODEL,
+    MAX_CHUNKS_PER_PAPER,
+    RERANK_ENABLED,
+    RERANK_MODEL,
+    RERANK_TOP_N,
+    REDIS_BROKER_URL,
+    RETRIEVE_TOP_K,
+)
+from backend.tasks import run_rag_query, run_scraping_job
 
-app = FastAPI(title="FlashContext", version="1.0.0")
+log = logging.getLogger(__name__)
+
+app = FastAPI(title="FlashContext", version="2.0.0")
+
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=False,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 class QueryRequest(BaseModel):
@@ -29,11 +52,38 @@ class TaskStatusResponse(BaseModel):
     progress: dict | None = None
 
 
-# ── HTTP (kept for backward compatibility) ──────────────────────────
+# ── HTTP ─────────────────────────────────────────────────────────────
 
 @app.get("/health")
 def health():
     return {"status": "ok"}
+
+
+@app.get("/config")
+def config():
+    """Effective retrieval configuration — surfaced in the UI."""
+    return {
+        "llm_model": LLM_MODEL,
+        "embed_model": EMBED_MODEL,
+        "embedding_provider": EMBEDDING_PROVIDER,
+        "rerank_enabled": RERANK_ENABLED,
+        "rerank_model": RERANK_MODEL if RERANK_ENABLED else None,
+        "retrieve_top_k": RETRIEVE_TOP_K,
+        "rerank_top_n": RERANK_TOP_N,
+        "max_chunks_per_paper": MAX_CHUNKS_PER_PAPER,
+    }
+
+
+def _status_response(task_id: str) -> TaskStatusResponse:
+    result = AsyncResult(task_id, app=celery_app)
+    response = TaskStatusResponse(task_id=task_id, status=result.state)
+    if result.state == "PROGRESS":
+        response.progress = result.info
+    elif result.state == "SUCCESS":
+        response.result = result.result
+    elif result.state == "FAILURE":
+        response.result = {"error": str(result.info)}
+    return response
 
 
 @app.post("/scrape", response_model=TaskResponse)
@@ -44,15 +94,7 @@ def start_scrape(req: QueryRequest):
 
 @app.get("/scrape/{task_id}", response_model=TaskStatusResponse)
 def get_scrape_status(task_id: str):
-    result = AsyncResult(task_id, app=celery_app)
-    response = TaskStatusResponse(task_id=task_id, status=result.state)
-    if result.state == "PROGRESS":
-        response.progress = result.info
-    elif result.state == "SUCCESS":
-        response.result = result.result
-    elif result.state == "FAILURE":
-        response.result = {"error": str(result.info)}
-    return response
+    return _status_response(task_id)
 
 
 @app.post("/query", response_model=TaskResponse)
@@ -63,22 +105,16 @@ def start_query(req: QueryRequest):
 
 @app.get("/query/{task_id}", response_model=TaskStatusResponse)
 def get_query_status(task_id: str):
-    result = AsyncResult(task_id, app=celery_app)
-    response = TaskStatusResponse(task_id=task_id, status=result.state)
-    if result.state == "PROGRESS":
-        response.progress = result.info
-    elif result.state == "SUCCESS":
-        response.result = result.result
-    elif result.state == "FAILURE":
-        response.result = {"error": str(result.info)}
-    return response
+    return _status_response(task_id)
 
 
 # ── WebSocket ────────────────────────────────────────────────────────
 
 async def _poll_task(task_id: str, websocket: WebSocket):
+    """Relay Celery task state for the (non-streaming) scrape path."""
     last_state = None
     last_info = None
+
     while True:
         result = await asyncio.to_thread(AsyncResult, task_id, app=celery_app)
         state = result.state
@@ -86,6 +122,7 @@ async def _poll_task(task_id: str, websocket: WebSocket):
         if state != last_state or (state == "PROGRESS" and result.info != last_info):
             last_state = state
             last_info = result.info
+
             msg = {"task_id": task_id, "status": state}
             if state == "PROGRESS" and result.info:
                 msg["progress"] = result.info
@@ -102,63 +139,86 @@ async def _poll_task(task_id: str, websocket: WebSocket):
         await asyncio.sleep(1)
 
 
-async def _stream_query(task_id: str, session_id: str, websocket: WebSocket):
-    r = redis_lib.from_url(REDIS_BROKER_URL)
-    pubsub = r.pubsub()
-    await pubsub.subscribe(f"stream:{session_id}")
+async def _watch_for_failure(task_id: str, websocket: WebSocket, stop: asyncio.Event):
+    """Catch worker crashes that never publish a terminal message to Redis."""
+    while not stop.is_set():
+        result = await asyncio.to_thread(AsyncResult, task_id, app=celery_app)
+        if result.state == "FAILURE":
+            stop.set()
+            await websocket.send_json(
+                {"status": "FAILURE", "result": {"error": str(result.info)}}
+            )
+            return
+        try:
+            await asyncio.wait_for(stop.wait(), timeout=1.0)
+        except asyncio.TimeoutError:
+            continue
 
-    done = False
 
-    async def poll_celery():
-        while not done:
-            result = await asyncio.to_thread(AsyncResult, task_id, app=celery_app)
-            if result.state == "FAILURE":
-                await websocket.send_json({
-                    "status": "FAILURE",
-                    "result": {"error": str(result.info)},
-                })
-                return
-            await asyncio.sleep(1)
+async def _stream_query(task_id: str, pubsub, websocket: WebSocket):
+    """Forward tokens from Redis pub/sub to the browser as they arrive.
 
-    poll_task = asyncio.create_task(poll_celery())
+    The caller subscribes *before* dispatching the Celery task, so tokens
+    published by a fast worker cannot be missed.
+    """
+    stop = asyncio.Event()
+    watcher = asyncio.create_task(_watch_for_failure(task_id, websocket, stop))
 
     try:
         async for message in pubsub.listen():
+            if stop.is_set():
+                break
             if message["type"] != "message":
                 continue
 
-            data = json.loads(message["data"])
+            try:
+                data = json.loads(message["data"])
+            except (json.JSONDecodeError, TypeError):
+                continue
 
             if "token" in data:
                 await websocket.send_json({"token": data["token"]})
             elif "progress" in data:
-                await websocket.send_json({"status": "PROGRESS", "progress": data["progress"]})
+                await websocket.send_json(
+                    {"status": "PROGRESS", "progress": data["progress"]}
+                )
             elif data.get("done"):
-                done = True
+                stop.set()
                 if data.get("error"):
-                    await websocket.send_json({
-                        "status": "FAILURE",
-                        "result": {"error": data["error"]},
-                    })
+                    await websocket.send_json(
+                        {"status": "FAILURE", "result": {"error": data["error"]}}
+                    )
                 else:
-                    await websocket.send_json({
-                        "status": "SUCCESS",
-                        "result": {
-                            "status": "completed",
-                            "answer": data.get("answer"),
-                            "sources": data.get("sources", []),
-                        },
-                    })
+                    await websocket.send_json(
+                        {
+                            "status": "SUCCESS",
+                            "result": {
+                                "status": "completed",
+                                "answer": data.get("answer"),
+                                "sources": data.get("sources", []),
+                            },
+                        }
+                    )
                 break
     finally:
-        done = True
-        poll_task.cancel()
+        stop.set()
+        watcher.cancel()
         try:
-            await poll_task
+            await watcher
         except asyncio.CancelledError:
             pass
-        await pubsub.unsubscribe()
-        await pubsub.close()
+
+
+async def _aclose(obj):
+    closer = getattr(obj, "aclose", None) or getattr(obj, "close", None)
+    if closer is None:
+        return
+    try:
+        result = closer()
+        if asyncio.iscoroutine(result):
+            await result
+    except Exception:  # noqa: BLE001
+        pass
 
 
 @app.websocket("/ws")
@@ -166,29 +226,59 @@ async def websocket_endpoint(websocket: WebSocket):
     await websocket.accept()
     try:
         data = await websocket.receive_json()
-    except WebSocketDisconnect:
+    except (WebSocketDisconnect, json.JSONDecodeError):
         return
 
     msg_type = data.get("type")
-    query = data.get("query", "").strip()
+    query = (data.get("query") or "").strip()
     session_id = data.get("session_id", "default")
 
     if not query:
-        await websocket.send_json({"status": "ERROR", "result": {"error": "No query provided"}})
+        await websocket.send_json(
+            {"status": "ERROR", "result": {"error": "No query provided"}}
+        )
         await websocket.close()
         return
 
-    if msg_type == "scrape":
-        task = run_scraping_job.delay(query, session_id=session_id)
-        await websocket.send_json({"task_id": task.id, "status": "PENDING"})
-        await _poll_task(task.id, websocket)
+    try:
+        if msg_type == "scrape":
+            task = run_scraping_job.delay(query, session_id=session_id)
+            await websocket.send_json({"task_id": task.id, "status": "PENDING"})
+            await _poll_task(task.id, websocket)
 
-    elif msg_type == "query":
-        task = run_rag_query.delay(query, session_id=session_id)
-        await websocket.send_json({"task_id": task.id, "status": "PENDING"})
-        await _stream_query(task.id, session_id, websocket)
+        elif msg_type == "query":
+            client = redis_lib.from_url(REDIS_BROKER_URL)
+            pubsub = client.pubsub()
+            # Subscribe first, dispatch second: otherwise a fast worker can
+            # publish its first tokens before this listener exists.
+            await pubsub.subscribe(f"stream:{session_id}")
+            try:
+                task = run_rag_query.delay(query, session_id=session_id)
+                await websocket.send_json({"task_id": task.id, "status": "PENDING"})
+                await _stream_query(task.id, pubsub, websocket)
+            finally:
+                try:
+                    await pubsub.unsubscribe()
+                except Exception:  # noqa: BLE001
+                    pass
+                await _aclose(pubsub)
+                await _aclose(client)
 
-    else:
-        await websocket.send_json({"status": "ERROR", "result": {"error": f"Unknown type: {msg_type}"}})
+        else:
+            await websocket.send_json(
+                {"status": "ERROR", "result": {"error": f"Unknown type: {msg_type}"}}
+            )
+    except WebSocketDisconnect:
+        log.info("Client disconnected during %s", msg_type)
+        return
+    except Exception as e:  # noqa: BLE001
+        log.exception("WebSocket handler failed")
+        try:
+            await websocket.send_json({"status": "FAILURE", "result": {"error": str(e)}})
+        except Exception:  # noqa: BLE001
+            pass
 
-    await websocket.close()
+    try:
+        await websocket.close()
+    except Exception:  # noqa: BLE001
+        pass
