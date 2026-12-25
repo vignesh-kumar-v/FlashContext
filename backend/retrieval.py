@@ -184,3 +184,24 @@ def format_sources(chunks: list[dict]) -> list[dict]:
             }
         )
     return sources
+
+
+def delete_session_collection(
+    session_id: str, client: QdrantClient | None = None
+) -> bool:
+    """Delete a session's Qdrant collection if it exists.
+
+    Returns ``True`` if a collection was deleted, ``False`` if it was missing.
+    """
+    qdrant = client or get_qdrant_client()
+    name = collection_name(session_id)
+    try:
+        if hasattr(qdrant, "collection_exists") and not qdrant.collection_exists(name):
+            return False
+        qdrant.delete_collection(name)
+        log.info("Deleted collection: %s", name)
+        return True
+    except Exception as e:  # noqa: BLE001
+        if _is_missing_collection(e):
+            return False
+        raise

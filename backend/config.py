@@ -55,9 +55,10 @@ LLM_TIMEOUT = _env_int("LLM_TIMEOUT", 300)
 
 # ── Embeddings ───────────────────────────────────────────────────────
 
-# "auto"  → Hugging Face Inference API when HF_TOKEN is set, else local
-# "hf"    → always the Hugging Face Inference API (requires HF_TOKEN)
-# "local" → always a local sentence-transformers model (requires torch)
+# "auto"   → Hugging Face Inference API when HF_TOKEN is set, else local
+# "hf"     → always the Hugging Face Inference API (requires HF_TOKEN)
+# "ollama" → Ollama's /api/embed endpoint (uses OLLAMA_BASE)
+# "local"  → always a local sentence-transformers model (requires torch)
 EMBEDDING_PROVIDER = os.getenv("EMBEDDING_PROVIDER", "auto").strip().lower()
 EMBED_MODEL = os.getenv("EMBED_MODEL", "sentence-transformers/all-MiniLM-L6-v2")
 EMBED_MAX_CHARS = _env_int("EMBED_MAX_CHARS", 8000)

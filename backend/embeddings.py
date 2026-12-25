@@ -3,10 +3,11 @@
 The indexing pipeline and the query path must embed with the *same* model or
 cosine similarity is meaningless, so both go through this module.
 
-Two providers are supported:
+Three providers are supported:
 
-* ``hf``    — Hugging Face Inference API (no local model, needs ``HF_TOKEN``)
-* ``local`` — sentence-transformers running in-process (no token, no network
+* ``hf``     — Hugging Face Inference API (no local model, needs ``HF_TOKEN``)
+* ``ollama`` — Ollama ``/api/embed`` endpoint (uses ``OLLAMA_BASE``)
+* ``local``  — sentence-transformers running in-process (no token, no network
   after the first download, and much faster for bulk indexing)
 
 ``EMBEDDING_PROVIDER=auto`` (the default) picks ``hf`` when a token is present
@@ -26,6 +27,7 @@ from backend.config import (
     EMBED_MODEL,
     EMBED_RETRIES,
     EMBEDDING_PROVIDER,
+    OLLAMA_BASE,
 )
 
 log = logging.getLogger(__name__)
@@ -108,6 +110,30 @@ class HFInferenceEmbeddings(EmbeddingProvider):
         return _normalise_hf_result(result, len(texts))
 
 
+class OllamaEmbeddings(EmbeddingProvider):
+    """Ollama's ``/api/embed`` endpoint (reuses ``OLLAMA_BASE``)."""
+
+    name = "ollama"
+
+    def __init__(self, model: str = EMBED_MODEL, base_url: str = OLLAMA_BASE):
+        super().__init__(model)
+        self._base_url = base_url.rstrip("/")
+
+    def _embed(self, texts: list[str]) -> list[list[float]]:
+        import requests
+
+        resp = requests.post(
+            f"{self._base_url}/api/embed",
+            json={"model": self.model, "input": texts},
+            timeout=(10, 120),
+        )
+        resp.raise_for_status()
+        embeddings = resp.json().get("embeddings")
+        if not isinstance(embeddings, list) or not embeddings:
+            raise ValueError(f"Unexpected Ollama embedding response: {resp.json()!r}")
+        return embeddings
+
+
 class LocalEmbeddings(EmbeddingProvider):
     """sentence-transformers in-process. No token, no per-call network."""
 
@@ -162,6 +188,8 @@ def _build_provider() -> EmbeddingProvider:
     choice = EMBEDDING_PROVIDER
     if choice == "hf":
         return HFInferenceEmbeddings()
+    if choice == "ollama":
+        return OllamaEmbeddings()
     if choice == "local":
         return LocalEmbeddings()
     if choice != "auto":

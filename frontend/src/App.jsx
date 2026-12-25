@@ -373,6 +373,7 @@ export default function App() {
   const wsRef = useRef(null);
   const chatRef = useRef(null);
   const inputRef = useRef(null);
+  const streamedTextRef = useRef("");
 
   const session = sessions[activeSession];
   const sessionId = activeSession;
@@ -403,6 +404,62 @@ export default function App() {
     setStreamingText("");
     setStreamingSources(null);
   }, [status, activeSession]);
+
+  const removeSessionsFromState = useCallback((ids) => {
+    const idSet = new Set(ids);
+    const remaining = {};
+    for (const [k, v] of Object.entries(sessions)) {
+      if (!idSet.has(k)) remaining[k] = v;
+    }
+    const remainingIds = Object.keys(remaining);
+
+    if (remainingIds.length === 0) {
+      const fresh = createSession();
+      setSessions({ [fresh.id]: fresh });
+      setActiveSession(fresh.id);
+      setInput("");
+      setProgress(null);
+      setStreamingText("");
+      setStreamingSources(null);
+      return;
+    }
+
+    setSessions(remaining);
+    if (idSet.has(activeSession)) {
+      setActiveSession(remainingIds[0]);
+      setInput("");
+      setProgress(null);
+      setStreamingText("");
+      setStreamingSources(null);
+    }
+  }, [sessions, activeSession]);
+
+  const deleteSession = useCallback(async (id) => {
+    if (status !== "idle") return;
+    removeSessionsFromState([id]);
+    try {
+      await fetch(`${API_HTTP}/sessions/${encodeURIComponent(id)}`, {
+        method: "DELETE",
+      });
+    } catch {
+      // Backend may be offline or session may not have been indexed yet.
+    }
+  }, [status, removeSessionsFromState]);
+
+  const deleteSessions = useCallback(async (ids) => {
+    if (status !== "idle" || ids.length === 0) return;
+    const uniqueIds = [...new Set(ids)];
+    removeSessionsFromState(uniqueIds);
+    try {
+      await fetch(`${API_HTTP}/sessions/delete`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ session_ids: uniqueIds }),
+      });
+    } catch {
+      // Backend may be offline or sessions may not have been indexed yet.
+    }
+  }, [status, removeSessionsFromState]);
 
   useEffect(() => {
     chatRef.current?.scrollTo({ top: chatRef.current.scrollHeight, behavior: "smooth" });
@@ -439,12 +496,14 @@ export default function App() {
       setInput("");
       setStatus(type === "scrape" ? "scraping" : "querying");
       setProgress(null);
+      streamedTextRef.current = "";
       setStreamingText("");
       setStreamingSources(null);
 
       const finish = () => {
         setStatus("idle");
         setProgress(null);
+        streamedTextRef.current = "";
         setStreamingText("");
         setStreamingSources(null);
       };
@@ -465,7 +524,8 @@ export default function App() {
         }
 
         if (data.token) {
-          setStreamingText((prev) => prev + data.token);
+          streamedTextRef.current += data.token;
+          setStreamingText(streamedTextRef.current);
           return;
         }
 
@@ -488,14 +548,11 @@ export default function App() {
             });
           } else {
             const result = data.result || {};
-            setStreamingText((current) => {
-              appendMessage(targetId, {
-                id: generateId(),
-                role: "assistant",
-                content: result.answer || current,
-                sources: result.sources || [],
-              });
-              return "";
+            appendMessage(targetId, {
+              id: generateId(),
+              role: "assistant",
+              content: result.answer || streamedTextRef.current,
+              sources: result.sources || [],
             });
           }
           finish();
@@ -549,6 +606,9 @@ export default function App() {
         sessions={sessions}
         activeSession={activeSession}
         onSwitchSession={switchSession}
+        onDeleteSession={deleteSession}
+        onDeleteSessions={deleteSessions}
+        busy={status !== "idle"}
       />
       <ChatArea
         messages={session.messages}
@@ -572,8 +632,20 @@ export default function App() {
   );
 }
 
-function Header({ sessionId, dbReady, onNewSession, sessions, activeSession, onSwitchSession }) {
+function Header({
+  sessionId,
+  dbReady,
+  onNewSession,
+  sessions,
+  activeSession,
+  onSwitchSession,
+  onDeleteSession,
+  onDeleteSessions,
+  busy,
+}) {
   const [open, setOpen] = useState(false);
+  const [selectedIds, setSelectedIds] = useState([]);
+  const [confirmBulk, setConfirmBulk] = useState(false);
   const [animating, setAnimating] = useState(false);
   const [dropletInfo, setDropletInfo] = useState(null);
   const [sessionsPulse, setSessionsPulse] = useState(false);
@@ -584,6 +656,46 @@ function Header({ sessionId, dbReady, onNewSession, sessions, activeSession, onS
   const newSessionBtnRef = useRef(null);
   const sessionsBtnRef = useRef(null);
   const sessionList = Object.values(sessions);
+  const allSelected =
+    sessionList.length > 0 && selectedIds.length === sessionList.length;
+
+  useEffect(() => {
+    if (!open) {
+      setSelectedIds([]);
+      setConfirmBulk(false);
+    }
+  }, [open]);
+
+  useEffect(() => {
+    setSelectedIds((prev) => prev.filter((id) => id in sessions));
+  }, [sessions]);
+
+  const toggleSelect = (id) => {
+    setConfirmBulk(false);
+    setSelectedIds((prev) =>
+      prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]
+    );
+  };
+
+  const toggleSelectAll = () => {
+    setConfirmBulk(false);
+    setSelectedIds(allSelected ? [] : sessionList.map((s) => s.id));
+  };
+
+  const handleBulkDelete = () => {
+    const targets =
+      selectedIds.length > 0 ? selectedIds : sessionList.map((s) => s.id);
+    if (!confirmBulk) {
+      setConfirmBulk(true);
+      return;
+    }
+    onDeleteSessions(targets);
+    setSelectedIds([]);
+    setConfirmBulk(false);
+    if (targets.length >= sessionList.length - 1) {
+      setOpen(false);
+    }
+  };
 
   useEffect(() => {
     let cancelled = false;
@@ -724,31 +836,109 @@ function Header({ sessionId, dbReady, onNewSession, sessions, activeSession, onS
             {open && (
               <>
                 <div className="fixed inset-0 z-10" onClick={() => setOpen(false)} />
-                <div className="absolute right-0 top-full mt-1 w-64 glass rounded-xl py-1 z-20 shadow-2xl bubble-separate">
-                  {sessionList.map((s) => (
+                <div className="absolute right-0 top-full mt-1 w-72 glass rounded-xl py-1 z-20 shadow-2xl bubble-separate">
+                  <div className="max-h-64 overflow-y-auto">
+                    {sessionList.map((s) => {
+                      const checked = selectedIds.includes(s.id);
+                      return (
+                        <div
+                          key={s.id}
+                          className={`group px-3 py-2 text-xs flex items-center gap-2 transition-colors ${
+                            s.id === activeSession
+                              ? "bg-rose-500/20 text-rose-300"
+                              : "text-gray-400 hover:bg-gray-800/50 hover:text-gray-200"
+                          }`}
+                        >
+                          <input
+                            type="checkbox"
+                            checked={checked}
+                            disabled={busy}
+                            onChange={() => toggleSelect(s.id)}
+                            aria-label={`Select session ${s.id}`}
+                            className="w-3.5 h-3.5 rounded border-gray-600 bg-gray-900/60 accent-rose-500 cursor-pointer shrink-0 disabled:opacity-40"
+                          />
+                          <button
+                            type="button"
+                            onClick={() => { onSwitchSession(s.id); setOpen(false); }}
+                            className="flex-1 min-w-0 text-left flex items-center justify-between gap-2"
+                          >
+                            <span className="flex items-center gap-2 min-w-0">
+                              <code className="font-mono text-[10px] bg-gray-800/50 px-1.5 py-0.5 rounded truncate">
+                                {s.id}
+                              </code>
+                              {s.dbReady && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
+                            </span>
+                            <span className="text-gray-600 text-[10px] shrink-0">
+                              {s.messages.length} msgs
+                            </span>
+                          </button>
+                          <button
+                            type="button"
+                            disabled={busy}
+                            onClick={(e) => {
+                              e.stopPropagation();
+                              onDeleteSession(s.id);
+                              if (sessionList.length <= 2) setOpen(false);
+                            }}
+                            title={`Delete session ${s.id}`}
+                            aria-label={`Delete session ${s.id}`}
+                            className="p-1 rounded text-gray-500 hover:text-rose-400 hover:bg-rose-500/15 transition-colors shrink-0 disabled:opacity-40"
+                          >
+                            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+                              <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+                            </svg>
+                          </button>
+                        </div>
+                      );
+                    })}
+                  </div>
+                  <div className="border-t border-gray-700/40 mt-1 pt-1.5 pb-1 px-3 flex items-center justify-between gap-2 text-[11px]">
                     <button
-                      key={s.id}
-                      onClick={() => { onSwitchSession(s.id); setOpen(false); }}
-                      className={`w-full text-left px-4 py-2 text-xs flex items-center justify-between transition-colors ${
-                        s.id === activeSession
-                          ? "bg-rose-500/20 text-rose-300"
-                          : "text-gray-400 hover:bg-gray-800/50 hover:text-gray-200"
+                      type="button"
+                      disabled={busy}
+                      onClick={toggleSelectAll}
+                      className="text-gray-400 hover:text-gray-200 transition-colors disabled:opacity-40"
+                    >
+                      {allSelected ? "Clear selection" : "Select all"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={busy}
+                      onClick={handleBulkDelete}
+                      className={`px-2 py-0.5 rounded font-medium transition-colors disabled:opacity-40 ${
+                        confirmBulk
+                          ? "bg-rose-600 text-white hover:bg-rose-500"
+                          : "text-rose-400 hover:bg-rose-500/15"
                       }`}
                     >
-                      <span className="flex items-center gap-2">
-                        <code className="font-mono text-[10px] bg-gray-800/50 px-1.5 py-0.5 rounded">{s.id}</code>
-                        {s.dbReady && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400" />}
-                      </span>
-                      <span className="text-gray-600 text-[10px]">{s.messages.length} msgs</span>
+                      {confirmBulk
+                        ? selectedIds.length > 0
+                          ? `Confirm (${selectedIds.length})`
+                          : "Confirm all"
+                        : selectedIds.length > 0
+                          ? `Delete (${selectedIds.length})`
+                          : "Delete all"}
                     </button>
-                  ))}
+                  </div>
                 </div>
               </>
             )}
           </div>
         )}
-        <div className="flex items-center gap-2 text-gray-400">
+        <div className="flex items-center gap-1 text-gray-400">
           <code className="font-mono text-[10px] bg-gray-800/50 px-2 py-0.5 rounded text-rose-400">{sessionId}</code>
+          <button
+            type="button"
+            disabled={busy}
+            onClick={() => onDeleteSession(sessionId)}
+            title={`Delete session ${sessionId}`}
+            aria-label={`Delete session ${sessionId}`}
+            className="p-1 rounded text-gray-500 hover:text-rose-400 hover:bg-rose-500/15 transition-colors disabled:opacity-40"
+          >
+            <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M19 7l-.867 12.142A2 2 0 0116.138 21H7.862a2 2 0 01-1.995-1.858L5 7m5 4v6m4-6v6m1-10V4a1 1 0 00-1-1h-4a1 1 0 00-1 1v3M4 7h16" />
+            </svg>
+          </button>
         </div>
         <button
           ref={newSessionBtnRef}

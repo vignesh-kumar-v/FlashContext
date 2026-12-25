@@ -20,6 +20,7 @@ from backend.config import (
     REDIS_BROKER_URL,
     RETRIEVE_TOP_K,
 )
+from backend.retrieval import delete_session_collection
 from backend.tasks import run_rag_query, run_scraping_job
 
 log = logging.getLogger(__name__)
@@ -50,6 +51,15 @@ class TaskStatusResponse(BaseModel):
     status: str
     result: dict | None = None
     progress: dict | None = None
+
+
+class DeleteSessionsRequest(BaseModel):
+    session_ids: list[str] = Field(..., min_length=1)
+
+
+class DeleteSessionsResponse(BaseModel):
+    deleted: list[str]
+    missing: list[str]
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────
@@ -106,6 +116,27 @@ def start_query(req: QueryRequest):
 @app.get("/query/{task_id}", response_model=TaskStatusResponse)
 def get_query_status(task_id: str):
     return _status_response(task_id)
+
+
+@app.delete("/sessions/{session_id}", response_model=DeleteSessionsResponse)
+def delete_session(session_id: str):
+    removed = delete_session_collection(session_id)
+    return DeleteSessionsResponse(
+        deleted=[session_id] if removed else [],
+        missing=[] if removed else [session_id],
+    )
+
+
+@app.post("/sessions/delete", response_model=DeleteSessionsResponse)
+def delete_sessions_bulk(req: DeleteSessionsRequest):
+    deleted: list[str] = []
+    missing: list[str] = []
+    for session_id in dict.fromkeys(req.session_ids):
+        if delete_session_collection(session_id):
+            deleted.append(session_id)
+        else:
+            missing.append(session_id)
+    return DeleteSessionsResponse(deleted=deleted, missing=missing)
 
 
 # ── WebSocket ────────────────────────────────────────────────────────

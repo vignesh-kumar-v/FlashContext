@@ -1,0 +1,73 @@
+"""Tests for single and bulk session deletion."""
+
+from fastapi.testclient import TestClient
+
+from backend import main
+from backend.retrieval import delete_session_collection
+
+
+class FakeQdrant:
+    def __init__(self, existing: set[str]):
+        self.existing = set(existing)
+        self.deleted_calls: list[str] = []
+
+    def collection_exists(self, name: str) -> bool:
+        return name in self.existing
+
+    def delete_collection(self, name: str) -> None:
+        self.existing.discard(name)
+        self.deleted_calls.append(name)
+
+
+def test_delete_session_collection_existing():
+    client = FakeQdrant({"papers_abc"})
+    assert delete_session_collection("abc", client=client) is True
+    assert client.deleted_calls == ["papers_abc"]
+    assert "papers_abc" not in client.existing
+
+
+def test_delete_session_collection_missing():
+    client = FakeQdrant(set())
+    assert delete_session_collection("missing", client=client) is False
+    assert client.deleted_calls == []
+
+
+def test_api_delete_single_session(monkeypatch):
+    existing = {"s1"}
+
+    def fake_delete(session_id: str) -> bool:
+        if session_id in existing:
+            existing.remove(session_id)
+            return True
+        return False
+
+    monkeypatch.setattr(main, "delete_session_collection", fake_delete)
+    client = TestClient(main.app)
+
+    r1 = client.delete("/sessions/s1")
+    assert r1.status_code == 200
+    assert r1.json() == {"deleted": ["s1"], "missing": []}
+
+    r2 = client.delete("/sessions/s1")
+    assert r2.status_code == 200
+    assert r2.json() == {"deleted": [], "missing": ["s1"]}
+
+
+def test_api_delete_sessions_bulk(monkeypatch):
+    existing = {"s1", "s2"}
+
+    def fake_delete(session_id: str) -> bool:
+        if session_id in existing:
+            existing.remove(session_id)
+            return True
+        return False
+
+    monkeypatch.setattr(main, "delete_session_collection", fake_delete)
+    client = TestClient(main.app)
+
+    resp = client.post(
+        "/sessions/delete",
+        json={"session_ids": ["s1", "s1", "s2", "s3"]},
+    )
+    assert resp.status_code == 200
+    assert resp.json() == {"deleted": ["s1", "s2"], "missing": ["s3"]}

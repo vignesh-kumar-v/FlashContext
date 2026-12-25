@@ -2,7 +2,7 @@
 
 import pytest
 
-from backend.embeddings import _normalise_hf_result
+from backend.embeddings import OllamaEmbeddings, _normalise_hf_result
 from query import build_prompt
 
 CHUNKS = [
@@ -69,3 +69,42 @@ def test_normalise_rejects_single_vector_for_batch():
 def test_normalise_rejects_empty():
     with pytest.raises(ValueError):
         _normalise_hf_result([], expected=1)
+
+
+# ── Ollama embedding provider ────────────────────────────────────────
+
+def test_ollama_embeddings_calls_embed_endpoint(monkeypatch):
+    calls = []
+
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"embeddings": [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]}
+
+    def fake_post(url, json, timeout):
+        calls.append((url, json, timeout))
+        return FakeResponse()
+
+    monkeypatch.setattr("requests.post", fake_post)
+    provider = OllamaEmbeddings(model="embeddinggemma-2:latest", base_url="http://localhost:11434/")
+    vectors = provider.embed(["a", "b"], retries=1)
+
+    assert vectors == [[0.1, 0.2, 0.3], [0.4, 0.5, 0.6]]
+    assert calls[0][0] == "http://localhost:11434/api/embed"
+    assert calls[0][1] == {"model": "embeddinggemma-2:latest", "input": ["a", "b"]}
+
+
+def test_ollama_embeddings_rejects_missing_embeddings(monkeypatch):
+    class FakeResponse:
+        def raise_for_status(self):
+            pass
+
+        def json(self):
+            return {"model": "embeddinggemma-2:latest"}
+
+    monkeypatch.setattr("requests.post", lambda *args, **kwargs: FakeResponse())
+    provider = OllamaEmbeddings(model="embeddinggemma-2:latest", base_url="http://localhost:11434")
+    with pytest.raises(ValueError):
+        provider.embed(["a"], retries=1)
