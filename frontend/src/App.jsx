@@ -364,6 +364,9 @@ function SourceList({ sources }) {
   );
 }
 
+const STORAGE_KEY_SESSIONS = "flashcontext.sessions.v1";
+const STORAGE_KEY_ACTIVE = "flashcontext.activeSession.v1";
+
 function createSession() {
   return {
     id: generateId(),
@@ -373,12 +376,55 @@ function createSession() {
   };
 }
 
+function loadPersistedState() {
+  try {
+    const raw = localStorage.getItem(STORAGE_KEY_SESSIONS);
+    if (raw) {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed === "object" && !Array.isArray(parsed)) {
+        const valid = {};
+        for (const [id, entry] of Object.entries(parsed)) {
+          if (
+            entry &&
+            typeof entry === "object" &&
+            typeof entry.id === "string" &&
+            Array.isArray(entry.messages)
+          ) {
+            valid[id] = {
+              id: entry.id,
+              messages: entry.messages,
+              dbReady: Boolean(entry.dbReady),
+              showWelcome:
+                typeof entry.showWelcome === "boolean"
+                  ? entry.showWelcome
+                  : entry.messages.length === 0,
+            };
+          }
+        }
+        const ids = Object.keys(valid);
+        if (ids.length > 0) {
+          const savedActive = localStorage.getItem(STORAGE_KEY_ACTIVE);
+          const active = savedActive && savedActive in valid ? savedActive : ids[0];
+          return { sessions: valid, activeSession: active };
+        }
+      }
+    }
+  } catch {
+    // Ignore malformed or unavailable localStorage and start fresh.
+  }
+  const initial = createSession();
+  return { sessions: { [initial.id]: initial }, activeSession: initial.id };
+}
+
 export default function App() {
-  const [sessions, setSessions] = useState(() => {
-    const initial = createSession();
-    return { [initial.id]: initial };
-  });
-  const [activeSession, setActiveSession] = useState(() => Object.keys(sessions)[0]);
+  const initialStateRef = useRef(null);
+  if (!initialStateRef.current) {
+    initialStateRef.current = loadPersistedState();
+  }
+  const [sessions, setSessions] = useState(initialStateRef.current.sessions);
+  const [activeSession, setActiveSession] = useState(
+    initialStateRef.current.activeSession
+  );
   const [input, setInput] = useState("");
   const [status, setStatus] = useState("idle");
   const [progress, setProgress] = useState(null);
@@ -391,6 +437,51 @@ export default function App() {
 
   const session = sessions[activeSession];
   const sessionId = activeSession;
+
+  useEffect(() => {
+    try {
+      localStorage.setItem(STORAGE_KEY_SESSIONS, JSON.stringify(sessions));
+      localStorage.setItem(STORAGE_KEY_ACTIVE, activeSession);
+    } catch {
+      // Ignore quota or privacy-mode storage errors.
+    }
+  }, [sessions, activeSession]);
+
+  useEffect(() => {
+    let cancelled = false;
+    fetch(`${API_HTTP}/sessions`)
+      .then((r) => (r.ok ? r.json() : null))
+      .then((items) => {
+        if (cancelled || !Array.isArray(items) || items.length === 0) return;
+        setSessions((prev) => {
+          let changed = false;
+          const next = { ...prev };
+          for (const item of items) {
+            const id = item?.session_id;
+            if (typeof id !== "string" || !id) continue;
+            if (id in next) {
+              if (!next[id].dbReady) {
+                next[id] = { ...next[id], dbReady: true };
+                changed = true;
+              }
+            } else {
+              next[id] = {
+                id,
+                messages: [],
+                dbReady: true,
+                showWelcome: false,
+              };
+              changed = true;
+            }
+          }
+          return changed ? next : prev;
+        });
+      })
+      .catch(() => {});
+    return () => {
+      cancelled = true;
+    };
+  }, []);
 
   const updateSession = useCallback((updater) => {
     setSessions((prev) => ({
@@ -754,6 +845,12 @@ function Header({
   const sessionsBtnRef = useRef(null);
   const dropletTimersRef = useRef({ raf1: null, raf2: null, t1: null, t2: null });
   const sessionList = Object.values(sessions);
+
+  useEffect(() => {
+    if (sessionList.length > 1) {
+      setShowSessions(true);
+    }
+  }, [sessionList.length]);
   const allSelected =
     sessionList.length > 0 && selectedIds.length === sessionList.length;
 

@@ -25,7 +25,7 @@ from backend.config import (
     RETRIEVE_TOP_K,
     validate_session_id,
 )
-from backend.retrieval import delete_session_collection
+from backend.retrieval import delete_session_collection, list_session_collections
 from backend.tasks import run_rag_query, run_scraping_job
 
 log = logging.getLogger(__name__)
@@ -86,6 +86,11 @@ class DeleteSessionsResponse(BaseModel):
     failed: list[str] = Field(default_factory=list)
 
 
+class SessionInfo(BaseModel):
+    session_id: str
+    points_count: int | None = None
+
+
 # ── HTTP ─────────────────────────────────────────────────────────────
 
 @app.get("/health")
@@ -140,6 +145,18 @@ def start_query(req: QueryRequest):
 @app.get("/query/{task_id}", response_model=TaskStatusResponse)
 def get_query_status(task_id: str):
     return _status_response(task_id)
+
+
+@app.get("/sessions", response_model=list[SessionInfo])
+def list_sessions():
+    try:
+        items = list_session_collections()
+    except Exception as e:  # noqa: BLE001
+        log.exception("Failed to list sessions")
+        raise HTTPException(
+            status_code=503, detail=f"Storage error listing sessions: {e}"
+        ) from e
+    return [SessionInfo(**item) for item in items]
 
 
 @app.delete("/sessions/{session_id}", response_model=DeleteSessionsResponse)

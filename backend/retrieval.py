@@ -17,6 +17,7 @@ except ImportError:  # pragma: no cover
     UnexpectedResponse = None
 
 from backend.config import (
+    COLLECTION_PREFIX,
     MAX_CHUNKS_PER_PAPER,
     QDRANT_PATH,
     QDRANT_URL,
@@ -24,6 +25,7 @@ from backend.config import (
     RETRIEVE_TOP_K,
     TOPIC_SHIFT_THRESHOLD,
     collection_name,
+    validate_session_id,
 )
 from backend.embeddings import embed_query
 from backend.rerank import Reranker, get_reranker
@@ -195,6 +197,42 @@ def format_sources(chunks: list[dict]) -> list[dict]:
             }
         )
     return sources
+
+
+def list_session_collections(client: QdrantClient | None = None) -> list[dict]:
+    """List indexed session collections present in Qdrant.
+
+    Returns a sorted list of dicts: ``[{"session_id": str, "points_count": int | None}]``.
+    """
+    qdrant = client or get_qdrant_client()
+    prefix = f"{COLLECTION_PREFIX}_"
+    response = qdrant.get_collections()
+    sessions: list[dict] = []
+
+    for col in getattr(response, "collections", []):
+        name = getattr(col, "name", "")
+        if not name.startswith(prefix):
+            continue
+        raw_id = name[len(prefix) :]
+        try:
+            session_id = validate_session_id(raw_id)
+        except ValueError:
+            continue
+
+        points_count: int | None = None
+        if hasattr(qdrant, "get_collection"):
+            try:
+                info = qdrant.get_collection(name)
+                count = getattr(info, "points_count", None)
+                if isinstance(count, int):
+                    points_count = count
+            except Exception:  # noqa: BLE001
+                points_count = None
+
+        sessions.append({"session_id": session_id, "points_count": points_count})
+
+    sessions.sort(key=lambda item: item["session_id"])
+    return sessions
 
 
 def delete_session_collection(

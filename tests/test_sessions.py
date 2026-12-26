@@ -3,7 +3,7 @@
 from fastapi.testclient import TestClient
 
 from backend import main
-from backend.retrieval import delete_session_collection
+from backend.retrieval import delete_session_collection, list_session_collections
 
 
 class FakeQdrant:
@@ -71,3 +71,49 @@ def test_api_delete_sessions_bulk(monkeypatch):
     )
     assert resp.status_code == 200
     assert resp.json() == {"deleted": ["s1", "s2"], "missing": ["s3"], "failed": []}
+
+
+def test_list_session_collections_filters_and_sorts():
+    class Col:
+        def __init__(self, name):
+            self.name = name
+
+    class ColList:
+        def __init__(self, names):
+            self.collections = [Col(n) for n in names]
+
+    class ColInfo:
+        def __init__(self, points_count):
+            self.points_count = points_count
+
+    class FakeListQdrant:
+        def get_collections(self):
+            return ColList(["papers_beta", "other_col", "papers_alpha", "papers_bad/id"])
+
+        def get_collection(self, name):
+            return ColInfo({"papers_alpha": 42, "papers_beta": 100}[name])
+
+    result = list_session_collections(client=FakeListQdrant())
+    assert result == [
+        {"session_id": "alpha", "points_count": 42},
+        {"session_id": "beta", "points_count": 100},
+    ]
+
+
+def test_api_list_sessions_ok_and_error(monkeypatch):
+    monkeypatch.setattr(
+        main,
+        "list_session_collections",
+        lambda: [{"session_id": "abc123", "points_count": 55}],
+    )
+    client = TestClient(main.app)
+    resp = client.get("/sessions")
+    assert resp.status_code == 200
+    assert resp.json() == [{"session_id": "abc123", "points_count": 55}]
+
+    def boom():
+        raise RuntimeError("qdrant offline")
+
+    monkeypatch.setattr(main, "list_session_collections", boom)
+    err = client.get("/sessions")
+    assert err.status_code == 503
