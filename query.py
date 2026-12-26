@@ -43,7 +43,23 @@ log = logging.getLogger(__name__)
 # "strict" — answer only from context, cite sources, admit gaps. This is the
 #            mode where "hallucination rate" is a well-defined measurement, so
 #            the eval harness uses it.
-GROUNDING_MODE = os.getenv("GROUNDING_MODE", "enrich").strip().lower()
+_VALID_GROUNDING_MODES = frozenset({"strict", "enrich"})
+
+
+def _normalize_grounding_mode(mode: str | None) -> str:
+    candidate = (GROUNDING_MODE if mode is None else mode).strip().lower()
+    if candidate not in _VALID_GROUNDING_MODES:
+        log.warning("Invalid grounding mode %r; defaulting to 'enrich'.", candidate)
+        return "enrich"
+    return candidate
+
+
+_raw_mode = os.getenv("GROUNDING_MODE", "enrich").strip().lower()
+if _raw_mode not in _VALID_GROUNDING_MODES:
+    log.warning("Invalid GROUNDING_MODE %r; defaulting to 'enrich'.", _raw_mode)
+    GROUNDING_MODE = "enrich"
+else:
+    GROUNDING_MODE = _raw_mode
 
 __all__ = [
     "search_qdrant",
@@ -107,8 +123,8 @@ _STRICT_INSTRUCTIONS = (
 
 
 def build_prompt(query: str, chunks: list[dict], mode: str | None = None) -> str:
-    mode = (mode or GROUNDING_MODE).lower()
-    instructions = _STRICT_INSTRUCTIONS if mode == "strict" else _ENRICH_INSTRUCTIONS
+    resolved_mode = _normalize_grounding_mode(mode)
+    instructions = _STRICT_INSTRUCTIONS if resolved_mode == "strict" else _ENRICH_INSTRUCTIONS
     return (
         f"{instructions}\n\n"
         f"Context:\n{_format_context(chunks)}\n\n"

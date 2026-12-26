@@ -2,10 +2,13 @@ import { useState, useRef, useEffect, useCallback } from "react";
 import katex from "katex";
 import "katex/dist/katex.min.css";
 
+const isHttps = window.location.protocol === "https:";
 const API_WS =
-  import.meta.env.VITE_API_WS || `ws://${window.location.hostname}:8000/ws`;
+  import.meta.env.VITE_API_WS ||
+  `${isHttps ? "wss" : "ws"}://${window.location.hostname}:8000/ws`;
 const API_HTTP =
-  import.meta.env.VITE_API_HTTP || `http://${window.location.hostname}:8000`;
+  import.meta.env.VITE_API_HTTP ||
+  `${isHttps ? "https" : "http"}://${window.location.hostname}:8000`;
 
 function generateId() {
   return Math.random().toString(36).slice(2, 10);
@@ -44,7 +47,7 @@ function renderContent(text) {
   let key = 0;
 
   while (remaining.length > 0) {
-    const codeMatch = remaining.match(/```(\w*)\n?([\s\S]*?)```/);
+    const codeMatch = remaining.match(/```([\w+-]*)\n?([\s\S]*?)```/);
     if (!codeMatch) {
       parts.push(<span key={key++}>{renderMarkdown(remaining)}</span>);
       break;
@@ -207,7 +210,7 @@ function renderLatex(text) {
   while (remaining.length > 0 && iterations < MAX_ITERATIONS) {
     iterations++;
     const displayDollar = remaining.match(/\$\$([\s\S]*?)\$\$/);
-    const inlineDollar = remaining.match(/(?<!\$)\$(?!\$)([\s\S]*?)\$(?!\$)/);
+    const inlineDollar = remaining.match(/(?<!\$)\$(?!\$)(?!\s)(?![\d.,]+\$)([^$\n]*?[^\s$])\$(?!\$|\d)/);
     const displayBracket = remaining.match(/\\\[([\s\S]*?)\\\]/);
     const inlineBracket = remaining.match(/\\\(([\s\S]*?)\\\)/);
 
@@ -236,6 +239,8 @@ function renderLatex(text) {
       const html = katex.renderToString(match[1], {
         displayMode: isDisplay,
         throwOnError: false,
+        trust: false,
+        maxExpand: 1000,
       });
       parts.push(
         <span
@@ -260,12 +265,19 @@ function renderLatex(text) {
 
 function CodeBlock({ language, code }) {
   const [copied, setCopied] = useState(false);
+  const copyTimeoutRef = useRef(null);
+
+  useEffect(() => () => clearTimeout(copyTimeoutRef.current), []);
 
   const handleCopy = () => {
-    navigator.clipboard.writeText(code).then(() => {
-      setCopied(true);
-      setTimeout(() => setCopied(false), 2000);
-    });
+    navigator.clipboard
+      .writeText(code)
+      .then(() => {
+        setCopied(true);
+        clearTimeout(copyTimeoutRef.current);
+        copyTimeoutRef.current = setTimeout(() => setCopied(false), 2000);
+      })
+      .catch(() => {});
   };
 
   return (
@@ -273,6 +285,8 @@ function CodeBlock({ language, code }) {
       <div className="flex items-center justify-between px-4 py-2 bg-gray-800/80">
         <span className="text-xs text-gray-500 font-mono">{language}</span>
         <button
+          type="button"
+          aria-label={copied ? "Code copied" : "Copy code"}
           onClick={handleCopy}
           className="flex items-center gap-1.5 text-xs text-gray-500 hover:text-gray-200 transition-colors"
         >
@@ -369,7 +383,7 @@ export default function App() {
   const [status, setStatus] = useState("idle");
   const [progress, setProgress] = useState(null);
   const [streamingText, setStreamingText] = useState("");
-  const [streamingSources, setStreamingSources] = useState(null);
+  const [error, setError] = useState(null);
   const wsRef = useRef(null);
   const chatRef = useRef(null);
   const inputRef = useRef(null);
@@ -393,7 +407,7 @@ export default function App() {
     setInput("");
     setProgress(null);
     setStreamingText("");
-    setStreamingSources(null);
+    setError(null);
   }, [status]);
 
   const switchSession = useCallback((id) => {
@@ -402,16 +416,22 @@ export default function App() {
     setInput("");
     setProgress(null);
     setStreamingText("");
-    setStreamingSources(null);
+    setError(null);
   }, [status, activeSession]);
 
   const removeSessionsFromState = useCallback((ids) => {
     const idSet = new Set(ids);
     const remaining = {};
+    const removed = {};
     for (const [k, v] of Object.entries(sessions)) {
-      if (!idSet.has(k)) remaining[k] = v;
+      if (idSet.has(k)) {
+        removed[k] = v;
+      } else {
+        remaining[k] = v;
+      }
     }
     const remainingIds = Object.keys(remaining);
+    const prevActive = activeSession;
 
     if (remainingIds.length === 0) {
       const fresh = createSession();
@@ -420,8 +440,7 @@ export default function App() {
       setInput("");
       setProgress(null);
       setStreamingText("");
-      setStreamingSources(null);
-      return;
+      return { removed, prevActive, createdFreshId: fresh.id };
     }
 
     setSessions(remaining);
@@ -430,36 +449,68 @@ export default function App() {
       setInput("");
       setProgress(null);
       setStreamingText("");
-      setStreamingSources(null);
     }
+    return { removed, prevActive, createdFreshId: null };
   }, [sessions, activeSession]);
+
+  const restoreSessions = useCallback(({ removed, prevActive, createdFreshId }) => {
+    if (!removed || Object.keys(removed).length === 0) return;
+    setSessions((prev) => {
+      const next = { ...prev };
+      if (
+        createdFreshId &&
+        next[createdFreshId] &&
+        next[createdFreshId].messages.length === 0 &&
+        !next[createdFreshId].dbReady
+      ) {
+        delete next[createdFreshId];
+      }
+      for (const [k, v] of Object.entries(removed)) {
+        if (!(k in next)) next[k] = v;
+      }
+      return next;
+    });
+    if (prevActive in removed) {
+      setActiveSession(prevActive);
+    }
+  }, []);
 
   const deleteSession = useCallback(async (id) => {
     if (status !== "idle") return;
-    removeSessionsFromState([id]);
+    const snapshot = removeSessionsFromState([id]);
+    setError(null);
     try {
-      await fetch(`${API_HTTP}/sessions/${encodeURIComponent(id)}`, {
+      const res = await fetch(`${API_HTTP}/sessions/${encodeURIComponent(id)}`, {
         method: "DELETE",
       });
-    } catch {
-      // Backend may be offline or session may not have been indexed yet.
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+    } catch (err) {
+      restoreSessions(snapshot);
+      setError(`Failed to delete session "${id}" (${err?.message || "network error"}). Session restored.`);
     }
-  }, [status, removeSessionsFromState]);
+  }, [status, removeSessionsFromState, restoreSessions]);
 
   const deleteSessions = useCallback(async (ids) => {
     if (status !== "idle" || ids.length === 0) return;
     const uniqueIds = [...new Set(ids)];
-    removeSessionsFromState(uniqueIds);
+    const snapshot = removeSessionsFromState(uniqueIds);
+    setError(null);
     try {
-      await fetch(`${API_HTTP}/sessions/delete`, {
+      const res = await fetch(`${API_HTTP}/sessions/delete`, {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({ session_ids: uniqueIds }),
       });
-    } catch {
-      // Backend may be offline or sessions may not have been indexed yet.
+      if (!res.ok) {
+        throw new Error(`HTTP ${res.status}`);
+      }
+    } catch (err) {
+      restoreSessions(snapshot);
+      setError(`Failed to delete ${uniqueIds.length} session(s) (${err?.message || "network error"}). Sessions restored.`);
     }
-  }, [status, removeSessionsFromState]);
+  }, [status, removeSessionsFromState, restoreSessions]);
 
   useEffect(() => {
     chatRef.current?.scrollTo({ top: chatRef.current.scrollHeight, behavior: "smooth" });
@@ -498,24 +549,32 @@ export default function App() {
       setProgress(null);
       streamedTextRef.current = "";
       setStreamingText("");
-      setStreamingSources(null);
+
+      let settled = false;
+      const ws = new WebSocket(API_WS);
+      wsRef.current = ws;
 
       const finish = () => {
+        settled = true;
+        if (wsRef.current === ws) {
+          wsRef.current = null;
+        }
         setStatus("idle");
         setProgress(null);
         streamedTextRef.current = "";
         setStreamingText("");
-        setStreamingSources(null);
       };
 
-      const ws = new WebSocket(API_WS);
-      wsRef.current = ws;
-
       ws.onopen = () => {
+        if (wsRef.current !== ws) {
+          ws.close();
+          return;
+        }
         ws.send(JSON.stringify({ type, query, session_id: targetId }));
       };
 
       ws.onmessage = (e) => {
+        if (wsRef.current !== ws) return;
         let data;
         try {
           data = JSON.parse(e.data);
@@ -573,13 +632,30 @@ export default function App() {
       };
 
       ws.onerror = () => {
-        appendMessage(targetId, {
-          id: generateId(),
-          role: "assistant",
-          content: "Connection error. Is the backend running?",
-          sources: null,
-        });
-        finish();
+        if (wsRef.current !== ws) return;
+        if (!settled) {
+          appendMessage(targetId, {
+            id: generateId(),
+            role: "assistant",
+            content: "Connection error. Is the backend running?",
+            sources: null,
+          });
+          finish();
+        }
+        ws.close();
+      };
+
+      ws.onclose = () => {
+        if (wsRef.current !== ws) return;
+        if (!settled) {
+          appendMessage(targetId, {
+            id: generateId(),
+            role: "assistant",
+            content: "Connection closed unexpectedly.",
+            sources: null,
+          });
+          finish();
+        }
       };
     },
     [status, activeSession, appendMessage, updateSession]
@@ -617,7 +693,12 @@ export default function App() {
         chatRef={chatRef}
         showWelcome={session.showWelcome}
         streamingText={streamingText}
-        streamingSources={streamingSources}
+        error={error}
+        onDismissError={() => setError(null)}
+        onSelectSuggestion={(suggestion) => {
+          setInput(suggestion);
+          inputRef.current?.focus();
+        }}
       />
       <InputBar
         input={input}
@@ -629,6 +710,22 @@ export default function App() {
         inputRef={inputRef}
       />
     </div>
+  );
+}
+
+function BrandLogo({ size = "md", className = "" }) {
+  const sizes = {
+    sm: "w-8 h-8 rounded-lg",
+    md: "w-9 h-9 rounded-xl",
+    lg: "w-20 h-20 rounded-2xl shadow-[0_0_32px_rgba(244,63,94,0.28)]",
+  };
+  return (
+    <img
+      src="/logo.png"
+      alt="FlashContext"
+      className={`${sizes[size] || sizes.md} object-cover select-none shrink-0 ${className}`}
+      draggable={false}
+    />
   );
 }
 
@@ -655,15 +752,42 @@ function Header({
 
   const newSessionBtnRef = useRef(null);
   const sessionsBtnRef = useRef(null);
+  const dropletTimersRef = useRef({ raf1: null, raf2: null, t1: null, t2: null });
   const sessionList = Object.values(sessions);
   const allSelected =
     sessionList.length > 0 && selectedIds.length === sessionList.length;
+
+  const clearDropletTimers = useCallback(() => {
+    const timers = dropletTimersRef.current;
+    if (timers.raf1 !== null) cancelAnimationFrame(timers.raf1);
+    if (timers.raf2 !== null) cancelAnimationFrame(timers.raf2);
+    if (timers.t1 !== null) clearTimeout(timers.t1);
+    if (timers.t2 !== null) clearTimeout(timers.t2);
+    timers.raf1 = null;
+    timers.raf2 = null;
+    timers.t1 = null;
+    timers.t2 = null;
+  }, []);
+
+  useEffect(() => clearDropletTimers, [clearDropletTimers]);
 
   useEffect(() => {
     if (!open) {
       setSelectedIds([]);
       setConfirmBulk(false);
     }
+  }, [open]);
+
+  useEffect(() => {
+    if (!open) return;
+    const handleKeyDown = (e) => {
+      if (e.key === "Escape") {
+        setOpen(false);
+        sessionsBtnRef.current?.focus();
+      }
+    };
+    document.addEventListener("keydown", handleKeyDown);
+    return () => document.removeEventListener("keydown", handleKeyDown);
   }, [open]);
 
   useEffect(() => {
@@ -709,6 +833,7 @@ function Header({
   }, []);
 
   const handleNewSession = () => {
+    if (busy) return;
     if (!newSessionBtnRef.current || animating) {
       if (!animating) onNewSession();
       return; 
@@ -732,32 +857,34 @@ function Header({
   useEffect(() => {
     if (animating && dropletInfo && dropletInfo.phase === 'start' && sessionsBtnRef.current) {
       const toRect = sessionsBtnRef.current.getBoundingClientRect();
-      
-      requestAnimationFrame(() => {
-        requestAnimationFrame(() => {
-          setDropletInfo(prev => ({
+      clearDropletTimers();
+      const timers = dropletTimersRef.current;
+
+      timers.raf1 = requestAnimationFrame(() => {
+        timers.raf2 = requestAnimationFrame(() => {
+          setDropletInfo(prev => (prev ? {
             ...prev,
             targetX: toRect.left + toRect.width / 2,
             targetY: toRect.top + toRect.height / 2,
             targetW: toRect.width,
             targetH: toRect.height,
             phase: 'moving'
-          }));
+          } : null));
         });
       });
 
-      setTimeout(() => {
-        setDropletInfo(prev => ({ ...prev, phase: 'arrived' }));
+      timers.t1 = setTimeout(() => {
+        setDropletInfo(prev => (prev ? { ...prev, phase: 'arrived' } : null));
         setSessionsPulse(true);
       }, 450);
 
-      setTimeout(() => {
+      timers.t2 = setTimeout(() => {
         setAnimating(false);
         setDropletInfo(null);
         setSessionsPulse(false);
       }, 750);
     }
-  }, [animating, dropletInfo, sessionList.length]);
+  }, [animating, dropletInfo, sessionList.length, clearDropletTimers]);
 
   let dropletStyle = {};
   if (dropletInfo && dropletInfo.phase) {
@@ -795,11 +922,7 @@ function Header({
       {dropletInfo && <div style={dropletStyle} />}
       
       <div className="flex items-center gap-3">
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 to-rose-600 flex items-center justify-center">
-          <svg className="w-5 h-5 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-        </div>
+        <BrandLogo size="md" />
         <h1 className="text-lg font-semibold tracking-tight">
           <span className="gradient-text">Flash</span>
           <span className="text-gray-300">Context</span>
@@ -820,6 +943,9 @@ function Header({
           <div className="relative">
             <button
               ref={sessionsBtnRef}
+              type="button"
+              aria-expanded={open}
+              aria-haspopup="menu"
               onClick={() => setOpen(!open)}
               className={`glass-hover glass rounded-full px-4 py-2 text-xs text-gray-300 hover:text-white transition-all flex items-center gap-1.5 ${
                 sessionsPulse ? 'scale-110 bg-rose-500/30 text-white shadow-[0_0_20px_rgba(244,63,94,0.6)]' : 'scale-100'
@@ -942,8 +1068,10 @@ function Header({
         </div>
         <button
           ref={newSessionBtnRef}
+          type="button"
+          disabled={busy}
           onClick={handleNewSession}
-          className={`glass-hover glass rounded-full px-4 py-2 text-xs text-gray-300 hover:text-white transition-all flex items-center gap-1.5 relative ${
+          className={`glass-hover glass rounded-full px-4 py-2 text-xs text-gray-300 hover:text-white transition-all flex items-center gap-1.5 relative disabled:opacity-40 disabled:cursor-not-allowed ${
             animating ? 'scale-90 opacity-80' : 'scale-100'
           }`}
           style={{ transitionDuration: '0.3s' }}
@@ -958,16 +1086,34 @@ function Header({
   );
 }
 
-function ChatArea({ messages, status, progress, chatRef, showWelcome, streamingText, streamingSources }) {
+function ChatArea({ messages, status, progress, chatRef, showWelcome, streamingText, error, onDismissError, onSelectSuggestion }) {
   return (
     <main ref={chatRef} className="flex-1 overflow-y-auto px-4 py-6 space-y-4">
-      {showWelcome && messages.length === 0 && <WelcomeMessage />}
+      {error && (
+        <div
+          role="alert"
+          className="max-w-3xl mx-auto rounded-xl border border-rose-500/40 bg-rose-950/60 px-4 py-2.5 text-xs text-rose-200 flex items-center justify-between gap-3 slide-up"
+        >
+          <span>{error}</span>
+          <button
+            type="button"
+            onClick={onDismissError}
+            aria-label="Dismiss error"
+            className="text-rose-300 hover:text-white transition-colors shrink-0"
+          >
+            <svg className="w-4 h-4" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
+              <path strokeLinecap="round" strokeLinejoin="round" d="M6 18L18 6M6 6l12 12" />
+            </svg>
+          </button>
+        </div>
+      )}
+      {showWelcome && messages.length === 0 && (
+        <WelcomeMessage onSelectSuggestion={onSelectSuggestion} />
+      )}
       {messages.map((msg) => (
         <Message key={msg.id} msg={msg} />
       ))}
-      {streamingText && (
-        <StreamingMessage text={streamingText} sources={streamingSources} />
-      )}
+      {streamingText && <StreamingMessage text={streamingText} />}
       {status !== "idle" && !streamingText && (
         status === "scraping" ? (
           <ProgressCard status={status} progress={progress} />
@@ -979,13 +1125,11 @@ function ChatArea({ messages, status, progress, chatRef, showWelcome, streamingT
   );
 }
 
-function WelcomeMessage() {
+function WelcomeMessage({ onSelectSuggestion }) {
   return (
     <div className="flex flex-col items-center justify-center h-full text-center fade-in">
-      <div className="w-20 h-20 rounded-2xl bg-gradient-to-br from-rose-500/20 to-rose-600/20 border border-rose-500/20 flex items-center justify-center mb-6">
-        <svg className="w-10 h-10 text-rose-400" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={1.5}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M13.5 2L3.5 13.5h7L10.5 22l10-11.5h-7z" />
-        </svg>
+      <div className="mb-6">
+        <BrandLogo size="lg" />
       </div>
       <h2 className="text-2xl font-semibold text-gray-100 mb-3">
         What are you working on today?
@@ -1002,15 +1146,8 @@ function WelcomeMessage() {
         ].map((suggestion) => (
           <button
             key={suggestion}
-            onClick={() => {
-              const input = document.querySelector("textarea");
-              if (input) {
-                const nativeInputValueSetter = Object.getOwnPropertyDescriptor(window.HTMLTextAreaElement.prototype, "value").set;
-                nativeInputValueSetter.call(input, suggestion);
-                input.dispatchEvent(new Event("input", { bubbles: true }));
-                input.focus();
-              }
-            }}
+            type="button"
+            onClick={() => onSelectSuggestion?.(suggestion)}
             className="glass-hover glass rounded-full px-4 py-2 text-xs text-gray-400 hover:text-gray-200 transition-all cursor-pointer"
           >
             {suggestion}
@@ -1026,11 +1163,7 @@ function Message({ msg }) {
   return (
     <div className={`flex gap-3 slide-up ${isUser ? "justify-end" : "justify-start"}`}>
       {!isUser && (
-        <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 to-rose-600 flex items-center justify-center shrink-0 mt-0.5">
-          <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-            <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-          </svg>
-        </div>
+        <BrandLogo size="sm" className="mt-0.5" />
       )}
       <div className={`max-w-[75%] ${isUser ? "order-first" : ""}`}>
         <div
@@ -1040,7 +1173,7 @@ function Message({ msg }) {
               : "glass text-gray-200"
           }`}
         >
-          <div className="whitespace-pre-wrap">{isUser ? msg.content : renderContent(msg.content)}</div>
+          <div className={isUser ? "whitespace-pre-wrap" : ""}>{isUser ? msg.content : renderContent(msg.content)}</div>
         </div>
         <SourceList sources={msg.sources} />
       </div>
@@ -1048,14 +1181,10 @@ function Message({ msg }) {
   );
 }
 
-function StreamingMessage({ text, sources }) {
+function StreamingMessage({ text }) {
   return (
     <div className="flex gap-3 slide-up">
-      <div className="w-8 h-8 rounded-lg bg-gradient-to-br from-rose-500 to-rose-600 flex items-center justify-center shrink-0 mt-0.5">
-        <svg className="w-4 h-4 text-white" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-          <path strokeLinecap="round" strokeLinejoin="round" d="M13 10V3L4 14h7v7l9-11h-7z" />
-        </svg>
-      </div>
+      <BrandLogo size="sm" className="mt-0.5" />
       <div className="max-w-[75%]">
         <div className="glass rounded-2xl px-4 py-3 text-sm leading-relaxed text-gray-200 relative overflow-hidden">
           <div className="whitespace-pre-wrap">
@@ -1070,7 +1199,6 @@ function StreamingMessage({ text, sources }) {
             }}
           />
         </div>
-        <SourceList sources={sources} />
       </div>
     </div>
   );
@@ -1185,6 +1313,8 @@ function InputBar({ input, setInput, onSend, onKeyDown, status, dbReady, inputRe
           />
         </div>
         <button
+          type="button"
+          aria-label={busy ? "Processing request" : dbReady ? "Send question" : "Fetch and index papers"}
           onClick={onSend}
           disabled={busy || !input.trim()}
           className="shrink-0 w-11 h-11 rounded-xl bg-gradient-to-br from-rose-500 to-rose-600 flex items-center justify-center disabled:opacity-40 disabled:cursor-not-allowed hover:from-rose-400 hover:to-rose-500 transition-all"

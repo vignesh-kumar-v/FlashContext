@@ -15,8 +15,11 @@ from __future__ import annotations
 import hashlib
 import logging
 import math
+import os
 import random
+import re
 import sys
+import tempfile
 import time
 import uuid
 import xml.etree.ElementTree as ET
@@ -53,7 +56,7 @@ from backend.config import (
 )
 from backend.embeddings import embed_texts, embedding_dim
 from backend.llm import generate
-from backend.retrieval import get_qdrant_client
+from backend.retrieval import delete_session_collection, get_qdrant_client
 
 logging.basicConfig(
     level=logging.INFO,
@@ -149,29 +152,50 @@ def _arxiv_get(params: dict) -> str:
     raise RuntimeError(f"ArXiv API unavailable after {ARXIV_MAX_RETRIES} attempts: {last_error}")
 
 
-def _parse_entry(entry) -> dict:
-    arxiv_url = entry.find("atom:id", ATOM_NS).text.strip()
-    arxiv_id = arxiv_url.split("/abs/")[-1]
+def _sanitize_keywords(keywords: str) -> str:
+    """Strip characters that can break ArXiv's query syntax."""
+    cleaned = re.sub(r"[^\w\s-]", " ", keywords or "")
+    return " ".join(cleaned.split())
+
+
+def _normalize_arxiv_id(paper_id: str) -> str:
+    """Strip trailing ArXiv version suffixes (e.g. ``2401.12345v2`` → ``2401.12345``)."""
+    return re.sub(r"v\d+$", "", str(paper_id or "").strip(), flags=re.IGNORECASE)
+
+
+def _parse_entry(entry) -> Optional[dict]:
+    id_el = entry.find("atom:id", ATOM_NS)
+    if id_el is None or not (id_el.text or "").strip():
+        return None
+    arxiv_url = id_el.text.strip()
+    if "/api/errors" in arxiv_url:
+        return None
+    arxiv_id = arxiv_url.split("/abs/")[-1].strip()
+    if not arxiv_id:
+        return None
 
     title_el = entry.find("atom:title", ATOM_NS)
-    title = " ".join(title_el.text.split()) if title_el is not None else "Untitled"
+    title_text = (title_el.text or "") if title_el is not None else ""
+    title = " ".join(title_text.split()) or "Untitled"
 
     summary_el = entry.find("atom:summary", ATOM_NS)
-    abstract = " ".join(summary_el.text.split()) if summary_el is not None else ""
+    summary_text = (summary_el.text or "") if summary_el is not None else ""
+    abstract = " ".join(summary_text.split())
 
     published_el = entry.find("atom:published", ATOM_NS)
-    year = published_el.text[:4] if published_el is not None else ""
+    published_text = (published_el.text or "") if published_el is not None else ""
+    year = published_text[:4]
 
     authors = []
     for author in entry.findall("atom:author", ATOM_NS):
         name_el = author.find("atom:name", ATOM_NS)
-        if name_el is not None:
+        if name_el is not None and (name_el.text or "").strip():
             authors.append({"name": name_el.text.strip()})
 
     pdf_link = ""
     for link in entry.findall("atom:link", ATOM_NS):
         if link.get("title") == "pdf":
-            pdf_link = link.get("href")
+            pdf_link = link.get("href") or ""
             break
 
     return {
@@ -181,7 +205,7 @@ def _parse_entry(entry) -> dict:
         "year": year,
         "externalIds": {"ArXiv": arxiv_id},
         "openAccessPdf": {"url": pdf_link} if pdf_link else None,
-        "publicationDate": published_el.text if published_el is not None else "",
+        "publicationDate": published_text,
         "authors": authors,
         "citationCount": 0,
     }
@@ -190,6 +214,10 @@ def _parse_entry(entry) -> dict:
 def _arxiv_search(
     keywords: str, sort_by: str, sort_order: str, limit: int, progress_callback=None
 ) -> list[dict]:
+    clean_keywords = _sanitize_keywords(keywords)
+    if not clean_keywords:
+        return []
+
     papers: list[dict] = []
     start = 0
     batch_size = min(limit, 100)
@@ -201,17 +229,25 @@ def _arxiv_search(
                 f"Searching ArXiv (fetched {len(papers)}/{limit} papers)...",
             )
         params = {
-            "search_query": f"all:{keywords}",
+            "search_query": f"all:{clean_keywords}",
             "start": start,
             "max_results": batch_size,
             "sortBy": sort_by,
             "sortOrder": sort_order,
         }
-        entries = ET.fromstring(_arxiv_get(params)).findall("atom:entry", ATOM_NS)
+        try:
+            root = ET.fromstring(_arxiv_get(params))
+        except ET.ParseError as e:
+            raise RuntimeError(f"Invalid XML returned by ArXiv API: {e}") from e
+
+        entries = root.findall("atom:entry", ATOM_NS)
         if not entries:
             break
 
-        papers.extend(_parse_entry(e) for e in entries)
+        for entry in entries:
+            parsed = _parse_entry(entry)
+            if parsed is not None:
+                papers.append(parsed)
 
         start += len(entries)
         if len(entries) < batch_size:
@@ -287,6 +323,14 @@ def fetch_papers(keywords: str, progress_callback=None) -> list[dict]:
 # Step 3: PDF download
 # =============================================================================
 
+def _is_valid_pdf(path: Path) -> bool:
+    try:
+        with path.open("rb") as fh:
+            return fh.read(5) == b"%PDF-"
+    except OSError:
+        return False
+
+
 def download_pdf(paper: dict) -> Optional[Path]:
     paper_id = paper.get("paperId", "unknown")
     title = paper.get("title", "untitled")
@@ -295,8 +339,11 @@ def download_pdf(paper: dict) -> Optional[Path]:
     filepath = PDF_DIR / f"{safe_id}_{safe_title}.pdf"
 
     if filepath.exists():
-        log.info("  Already downloaded: %s", filepath.name)
-        return filepath
+        if _is_valid_pdf(filepath):
+            log.info("  Already downloaded: %s", filepath.name)
+            return filepath
+        log.warning("  Removing corrupt cached PDF: %s", filepath.name)
+        filepath.unlink(missing_ok=True)
 
     arxiv_id = (paper.get("externalIds") or {}).get("ArXiv")
     if not arxiv_id:
@@ -309,6 +356,7 @@ def download_pdf(paper: dict) -> Optional[Path]:
         url = f"https://arxiv.org/pdf/{arxiv_id}.pdf"
 
     log.info("  Downloading ArXiv PDF: %s", url)
+    tmp_path: Optional[Path] = None
     try:
         r = requests.get(url, timeout=60, headers=ARXIV_HEADERS)
         r.raise_for_status()
@@ -316,12 +364,23 @@ def download_pdf(paper: dict) -> Optional[Path]:
         if len(content) < 1000:
             log.warning("  ArXiv PDF too small (%d bytes), skipping", len(content))
             return None
-        filepath.write_bytes(content)
+        if not content.startswith(b"%PDF-"):
+            log.warning("  ArXiv response is not a valid PDF (bad magic bytes), skipping")
+            return None
+        PDF_DIR.mkdir(parents=True, exist_ok=True)
+        with tempfile.NamedTemporaryFile(dir=PDF_DIR, suffix=".tmp", delete=False) as tmp:
+            tmp_path = Path(tmp.name)
+            tmp.write(content)
+        os.replace(tmp_path, filepath)
+        tmp_path = None
         log.info("  Saved: %s", filepath.name)
         return filepath
     except Exception as e:  # noqa: BLE001
         log.warning("  ArXiv PDF failed: %s", e)
         return None
+    finally:
+        if tmp_path is not None and tmp_path.exists():
+            tmp_path.unlink(missing_ok=True)
 
 
 # =============================================================================
@@ -342,28 +401,67 @@ def _detect_body_font_size(page: fitz.Page) -> float:
     return Counter(sizes).most_common(1)[0][0]
 
 
+def _join_block_lines(lines: list[dict]) -> tuple[str, float]:
+    """Join PyMuPDF spans/lines preserving word boundaries and de-hyphenating."""
+    joined_lines: list[str] = []
+    block_max_size = 0.0
+
+    for line in lines:
+        line_text = ""
+        prev_x1: Optional[float] = None
+        for span in line.get("spans", []):
+            block_max_size = max(block_max_size, span.get("size", 0.0))
+            raw = span.get("text") or ""
+            if not raw:
+                continue
+            bbox = span.get("bbox")
+            needs_space = False
+            if line_text and not line_text[-1].isspace() and not raw[0].isspace():
+                if bbox and prev_x1 is not None:
+                    needs_space = (bbox[0] - prev_x1) > 1.0
+                else:
+                    needs_space = True
+            if needs_space:
+                line_text += " "
+            line_text += raw
+            if bbox:
+                prev_x1 = bbox[2]
+
+        line_text = line_text.strip()
+        if line_text:
+            joined_lines.append(line_text)
+
+    if not joined_lines:
+        return "", block_max_size
+
+    combined = joined_lines[0]
+    for nxt in joined_lines[1:]:
+        if (
+            len(combined) >= 2
+            and combined.endswith("-")
+            and combined[-2].isalpha()
+            and nxt[0].isalpha()
+        ):
+            combined = combined[:-1] + nxt
+        else:
+            combined += " " + nxt
+    return combined.strip(), block_max_size
+
+
 def _extract_sections(doc: fitz.Document) -> list[dict]:
     sections: list[dict] = []
     current_heading = "Preamble"
     current_text: list[str] = []
-    last_page = 1
+    current_page = 1
 
     for page_num, page in enumerate(doc, start=1):
-        last_page = page_num
         heading_threshold = _detect_body_font_size(page) * HEADING_FONT_THRESHOLD
 
         for block in page.get_text("dict")["blocks"]:
             if block.get("type") != 0:
                 continue
 
-            block_text = ""
-            block_max_size = 0.0
-            for line in block.get("lines", []):
-                for span in line.get("spans", []):
-                    block_text += span["text"]
-                    block_max_size = max(block_max_size, span["size"])
-
-            block_text = block_text.strip()
+            block_text, block_max_size = _join_block_lines(block.get("lines", []))
             if not block_text:
                 continue
 
@@ -379,11 +477,12 @@ def _extract_sections(doc: fitz.Document) -> list[dict]:
                         {
                             "heading": current_heading,
                             "text": " ".join(current_text),
-                            "page": page_num,
+                            "page": current_page,
                         }
                     )
                 current_heading = block_text
                 current_text = []
+                current_page = page_num
             else:
                 current_text.append(block_text)
 
@@ -392,7 +491,7 @@ def _extract_sections(doc: fitz.Document) -> list[dict]:
             {
                 "heading": current_heading,
                 "text": " ".join(current_text),
-                "page": last_page,
+                "page": current_page,
             }
         )
 
@@ -410,7 +509,12 @@ def _split_by_chars(text: str, size: int, overlap: int) -> list[str]:
         return [text]
 
     stride = max(size - overlap, 1)
-    words = text.split()
+    words: list[str] = []
+    for raw_word in text.split():
+        if len(raw_word) <= size:
+            words.append(raw_word)
+        else:
+            words.extend(raw_word[i : i + size] for i in range(0, len(raw_word), size))
     chunks: list[str] = []
     current: list[str] = []
     current_len = 0
@@ -538,30 +642,53 @@ def chunk_pdf(pdf_path: Path) -> list[dict]:
 # Step 5: Qdrant storage
 # =============================================================================
 
+UPSERT_BATCH_SIZE = 64
+
+
+def _collection_vector_size(info) -> Optional[int]:
+    vectors = getattr(getattr(getattr(info, "config", None), "params", None), "vectors", None)
+    if vectors is None:
+        return None
+    if hasattr(vectors, "size") and isinstance(vectors.size, int):
+        return vectors.size
+    if isinstance(vectors, dict) and vectors:
+        first = next(iter(vectors.values()))
+        if hasattr(first, "size") and isinstance(first.size, int):
+            return first.size
+    return None
+
+
 def init_qdrant(session_id: str) -> tuple[QdrantClient, str]:
     client = get_qdrant_client()
     name = collection_name(session_id)
 
     existing = {c.name for c in client.get_collections().collections}
+    dim = embedding_dim()
     if name not in existing:
-        dim = embedding_dim()
         log.info("Embedding dimension: %d", dim)
         client.create_collection(
             collection_name=name,
             vectors_config=VectorParams(size=dim, distance=Distance.COSINE),
         )
         log.info("Created collection: %s", name)
+    else:
+        info = client.get_collection(name)
+        actual_dim = _collection_vector_size(info)
+        if actual_dim is not None and actual_dim != dim:
+            raise RuntimeError(
+                f"Qdrant collection '{name}' vector dimension mismatch: "
+                f"collection has {actual_dim}, current embedding model produces {dim}. "
+                "Clear the session or switch back to the original embedding model."
+            )
 
     return client, name
 
 
 def clear_session(session_id: str):
     """Delete a session's Qdrant collection."""
-    try:
-        get_qdrant_client().delete_collection(collection_name(session_id))
-        log.info("Cleared collection: %s", collection_name(session_id))
-    except Exception:  # noqa: BLE001
-        pass
+    name = collection_name(session_id)
+    if delete_session_collection(session_id):
+        log.info("Cleared collection: %s", name)
 
 
 def store_chunks(
@@ -570,27 +697,36 @@ def store_chunks(
     paper: dict,
     pdf_path: Path,
     chunks: list[dict],
-):
+) -> int:
     if not chunks:
-        return
+        return 0
 
     paper_id = paper.get("paperId") or hashlib.md5(pdf_path.name.encode()).hexdigest()
     title = paper.get("title", pdf_path.stem)
     year = paper.get("year") or ""
     authors = ", ".join(a.get("name", "") for a in (paper.get("authors") or [])[:3])
 
-    texts = [c["text"] for c in chunks]
-    try:
-        embeddings = embed_texts(texts)
-    except Exception as e:  # noqa: BLE001
-        log.warning("  Batch embedding failed (%s), falling back to per-chunk...", e)
-        embeddings = []
-        for i, chunk in enumerate(chunks):
-            try:
-                embeddings.append(embed_texts([chunk["text"]])[0])
-            except Exception as e2:  # noqa: BLE001
-                log.warning("  Skipping chunk %d: embedding failed: %s", i, e2)
-                embeddings.append(None)
+    embeddings: list = []
+    for start in range(0, len(chunks), UPSERT_BATCH_SIZE):
+        batch_chunks = chunks[start : start + UPSERT_BATCH_SIZE]
+        batch_texts = [c["text"] for c in batch_chunks]
+        try:
+            batch_embs = embed_texts(batch_texts)
+            if len(batch_embs) != len(batch_chunks):
+                raise ValueError(
+                    f"Expected {len(batch_chunks)} embeddings, got {len(batch_embs)}"
+                )
+            embeddings.extend(batch_embs)
+        except Exception as e:  # noqa: BLE001
+            log.warning("  Batch embedding failed (%s), falling back to per-chunk...", e)
+            for offset, chunk in enumerate(batch_chunks):
+                try:
+                    embeddings.append(embed_texts([chunk["text"]])[0])
+                except Exception as e2:  # noqa: BLE001
+                    log.warning(
+                        "  Skipping chunk %d: embedding failed: %s", start + offset, e2
+                    )
+                    embeddings.append(None)
 
     points = []
     skipped = 0
@@ -614,14 +750,47 @@ def store_chunks(
             )
         )
 
-    if points:
-        client.upsert(collection_name=name, points=points)
+    for start in range(0, len(points), UPSERT_BATCH_SIZE):
+        client.upsert(
+            collection_name=name,
+            points=points[start : start + UPSERT_BATCH_SIZE],
+        )
     log.info("  Stored %d chunks%s", len(points), f" ({skipped} skipped)" if skipped else "")
+    return len(points)
 
 
 # =============================================================================
 # Pipeline
 # =============================================================================
+
+def _existing_paper_ids(session_id: str) -> set[str]:
+    """Return normalized paper IDs already stored in a session's collection."""
+    client = get_qdrant_client()
+    name = collection_name(session_id)
+    existing = {c.name for c in client.get_collections().collections}
+    if name not in existing:
+        return set()
+
+    ids: set[str] = set()
+    offset = None
+    while True:
+        points, next_offset = client.scroll(
+            collection_name=name,
+            limit=256,
+            offset=offset,
+            with_payload=["paper_id"],
+            with_vectors=False,
+        )
+        for point in points:
+            payload = point.payload or {}
+            pid = payload.get("paper_id")
+            if pid:
+                ids.add(_normalize_arxiv_id(pid))
+        if next_offset is None or not points:
+            break
+        offset = next_offset
+    return ids
+
 
 def _index_papers(
     papers: list[dict], session_id: str, progress: callable, label: str
@@ -650,16 +819,22 @@ def _index_papers(
     client, name = init_qdrant(session_id)
 
     progress("chunking_storing", f"{label} (0/{len(downloaded)})...")
+    indexed = 0
     for i, (paper, pdf_path) in enumerate(downloaded):
         log.info("[%2d/%d] %s", i + 1, len(downloaded), pdf_path.name)
         try:
-            store_chunks(client, name, paper, pdf_path, chunk_pdf(pdf_path))
+            stored = store_chunks(client, name, paper, pdf_path, chunk_pdf(pdf_path))
+            if stored > 0:
+                indexed += 1
         except Exception as e:  # noqa: BLE001
             log.warning("  Failed to index %s: %s", pdf_path.name, e)
         progress("chunking_storing", f"{label} ({i + 1}/{len(downloaded)})...")
         time.sleep(0.3)
 
-    return len(downloaded)
+    if indexed == 0:
+        progress("error", "Downloaded PDFs could not be indexed!")
+
+    return indexed
 
 
 def _progress_fn(progress_callback, prefix: str = "Progress"):
@@ -718,8 +893,24 @@ def add_papers_to_collection(
         progress("error", "No papers found for background refresh!")
         return
 
+    existing_ids = _existing_paper_ids(session_id)
+    new_papers: list[dict] = []
+    seen: set[str] = set(existing_ids)
+    for paper in papers:
+        norm_id = _normalize_arxiv_id(paper.get("paperId", ""))
+        if not norm_id or norm_id in seen:
+            continue
+        seen.add(norm_id)
+        new_papers.append(paper)
+        if len(new_papers) >= count:
+            break
+
+    if not new_papers:
+        progress("done", "No new papers found beyond what is already indexed.")
+        return
+
     added = _index_papers(
-        papers[:count], session_id, progress, "Chunking and embedding new papers"
+        new_papers, session_id, progress, "Chunking and embedding new papers"
     )
     if added:
         progress("done", f"Background refresh complete! Added {added} new papers.")

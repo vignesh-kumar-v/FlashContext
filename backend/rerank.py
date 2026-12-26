@@ -105,6 +105,10 @@ class Reranker:
             return []
 
         scores = self.score(query, chunks)
+        if len(scores) != len(chunks):
+            raise ValueError(
+                f"Reranker '{self.name}' returned {len(scores)} scores for {len(chunks)} chunks"
+            )
 
         ranked = []
         for vector_rank, (chunk, rerank_score) in enumerate(zip(chunks, scores)):
@@ -143,13 +147,20 @@ class CrossEncoderReranker(Reranker):
         self._model = CrossEncoder(model_name, max_length=512, **kwargs)
 
     def score(self, query: str, chunks: list[dict]) -> list[float]:
-        pairs = [(query, (c.get("text") or "")[:RERANK_MAX_CHARS]) for c in chunks]
-        raw = self._model.predict(
-            pairs, batch_size=RERANK_BATCH_SIZE, show_progress_bar=False
-        )
-        # ms-marco cross-encoders emit unbounded logits; squash to (0, 1) so the
-        # numbers stay comparable with cosine scores and readable in the UI.
-        return [_sigmoid(float(s)) for s in raw]
+        try:
+            pairs = [(query, (c.get("text") or "")[:RERANK_MAX_CHARS]) for c in chunks]
+            raw = self._model.predict(
+                pairs, batch_size=RERANK_BATCH_SIZE, show_progress_bar=False
+            )
+            # ms-marco cross-encoders emit unbounded logits; squash to (0, 1) so the
+            # numbers stay comparable with cosine scores and readable in the UI.
+            return [_sigmoid(float(s)) for s in raw]
+        except Exception as e:  # noqa: BLE001
+            log.warning(
+                "Cross-encoder scoring failed at runtime (%s); falling back to lexical reranking.",
+                e,
+            )
+            return LexicalReranker().score(query, chunks)
 
 
 class LexicalReranker(Reranker):
@@ -226,6 +237,8 @@ def _apply_diversity(
     other source, which both narrows the answer and makes the citation list
     look broken.
     """
+    if top_n <= 0:
+        return []
     if max_per_paper <= 0:
         return ranked[:top_n]
 
@@ -289,4 +302,5 @@ def get_reranker() -> Reranker:
 
 def reset_reranker() -> None:
     global _reranker
-    _reranker = None
+    with _lock:
+        _reranker = None

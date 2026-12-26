@@ -1,24 +1,29 @@
 import asyncio
 import json
 import logging
+import time
+from uuid import uuid4
 
 import redis.asyncio as redis_lib
 from celery.result import AsyncResult
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, HTTPException, WebSocket, WebSocketDisconnect
 from fastapi.middleware.cors import CORSMiddleware
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, field_validator
 
 from backend.celery_app import celery_app
 from backend.config import (
+    CORS_ORIGINS,
     EMBED_MODEL,
     EMBEDDING_PROVIDER,
     LLM_MODEL,
+    LLM_TIMEOUT,
     MAX_CHUNKS_PER_PAPER,
     RERANK_ENABLED,
     RERANK_MODEL,
     RERANK_TOP_N,
     REDIS_BROKER_URL,
     RETRIEVE_TOP_K,
+    validate_session_id,
 )
 from backend.retrieval import delete_session_collection
 from backend.tasks import run_rag_query, run_scraping_job
@@ -29,7 +34,7 @@ app = FastAPI(title="FlashContext", version="2.0.0")
 
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=["*"],
+    allow_origins=CORS_ORIGINS,
     allow_credentials=False,
     allow_methods=["*"],
     allow_headers=["*"],
@@ -37,8 +42,21 @@ app.add_middleware(
 
 
 class QueryRequest(BaseModel):
-    query: str = Field(..., min_length=1)
+    query: str = Field(..., min_length=1, max_length=4000)
     session_id: str = "default"
+
+    @field_validator("query")
+    @classmethod
+    def validate_query(cls, v: str) -> str:
+        stripped = v.strip()
+        if not stripped:
+            raise ValueError("query must not be empty or whitespace-only")
+        return stripped
+
+    @field_validator("session_id")
+    @classmethod
+    def check_session_id(cls, v: str) -> str:
+        return validate_session_id(v)
 
 
 class TaskResponse(BaseModel):
@@ -54,12 +72,18 @@ class TaskStatusResponse(BaseModel):
 
 
 class DeleteSessionsRequest(BaseModel):
-    session_ids: list[str] = Field(..., min_length=1)
+    session_ids: list[str] = Field(..., min_length=1, max_length=100)
+
+    @field_validator("session_ids")
+    @classmethod
+    def check_session_ids(cls, v: list[str]) -> list[str]:
+        return [validate_session_id(sid) for sid in v]
 
 
 class DeleteSessionsResponse(BaseModel):
     deleted: list[str]
     missing: list[str]
+    failed: list[str] = Field(default_factory=list)
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────
@@ -120,7 +144,19 @@ def get_query_status(task_id: str):
 
 @app.delete("/sessions/{session_id}", response_model=DeleteSessionsResponse)
 def delete_session(session_id: str):
-    removed = delete_session_collection(session_id)
+    try:
+        session_id = validate_session_id(session_id)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
+
+    try:
+        removed = delete_session_collection(session_id)
+    except Exception as e:  # noqa: BLE001
+        log.exception("Failed to delete session %r", session_id)
+        raise HTTPException(
+            status_code=503, detail=f"Storage error deleting session: {e}"
+        ) from e
+
     return DeleteSessionsResponse(
         deleted=[session_id] if removed else [],
         missing=[] if removed else [session_id],
@@ -131,12 +167,17 @@ def delete_session(session_id: str):
 def delete_sessions_bulk(req: DeleteSessionsRequest):
     deleted: list[str] = []
     missing: list[str] = []
+    failed: list[str] = []
     for session_id in dict.fromkeys(req.session_ids):
-        if delete_session_collection(session_id):
-            deleted.append(session_id)
-        else:
-            missing.append(session_id)
-    return DeleteSessionsResponse(deleted=deleted, missing=missing)
+        try:
+            if delete_session_collection(session_id):
+                deleted.append(session_id)
+            else:
+                missing.append(session_id)
+        except Exception:  # noqa: BLE001
+            log.exception("Failed to delete session %r in bulk delete", session_id)
+            failed.append(session_id)
+    return DeleteSessionsResponse(deleted=deleted, missing=missing, failed=failed)
 
 
 # ── WebSocket ────────────────────────────────────────────────────────
@@ -170,14 +211,26 @@ async def _poll_task(task_id: str, websocket: WebSocket):
         await asyncio.sleep(1)
 
 
-async def _watch_for_failure(task_id: str, websocket: WebSocket, stop: asyncio.Event):
+async def _send_json(websocket: WebSocket, send_lock: asyncio.Lock, payload: dict):
+    async with send_lock:
+        await websocket.send_json(payload)
+
+
+async def _watch_for_failure(
+    task_id: str,
+    websocket: WebSocket,
+    stop: asyncio.Event,
+    send_lock: asyncio.Lock,
+):
     """Catch worker crashes that never publish a terminal message to Redis."""
     while not stop.is_set():
         result = await asyncio.to_thread(AsyncResult, task_id, app=celery_app)
         if result.state == "FAILURE":
             stop.set()
-            await websocket.send_json(
-                {"status": "FAILURE", "result": {"error": str(result.info)}}
+            await _send_json(
+                websocket,
+                send_lock,
+                {"status": "FAILURE", "result": {"error": str(result.info)}},
             )
             return
         try:
@@ -193,14 +246,36 @@ async def _stream_query(task_id: str, pubsub, websocket: WebSocket):
     published by a fast worker cannot be missed.
     """
     stop = asyncio.Event()
-    watcher = asyncio.create_task(_watch_for_failure(task_id, websocket, stop))
+    send_lock = asyncio.Lock()
+    watcher = asyncio.create_task(
+        _watch_for_failure(task_id, websocket, stop, send_lock)
+    )
+    idle_timeout = LLM_TIMEOUT + 30
+    last_activity = time.monotonic()
 
     try:
-        async for message in pubsub.listen():
-            if stop.is_set():
-                break
-            if message["type"] != "message":
+        while not stop.is_set():
+            message = await pubsub.get_message(
+                ignore_subscribe_messages=True, timeout=1.0
+            )
+            if message is None:
+                if time.monotonic() - last_activity >= idle_timeout:
+                    stop.set()
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {
+                            "status": "FAILURE",
+                            "result": {"error": "Stream timed out waiting for worker"},
+                        },
+                    )
+                    break
                 continue
+
+            if message.get("type") != "message":
+                continue
+
+            last_activity = time.monotonic()
 
             try:
                 data = json.loads(message["data"])
@@ -208,19 +283,25 @@ async def _stream_query(task_id: str, pubsub, websocket: WebSocket):
                 continue
 
             if "token" in data:
-                await websocket.send_json({"token": data["token"]})
+                await _send_json(websocket, send_lock, {"token": data["token"]})
             elif "progress" in data:
-                await websocket.send_json(
-                    {"status": "PROGRESS", "progress": data["progress"]}
+                await _send_json(
+                    websocket,
+                    send_lock,
+                    {"status": "PROGRESS", "progress": data["progress"]},
                 )
             elif data.get("done"):
                 stop.set()
                 if data.get("error"):
-                    await websocket.send_json(
-                        {"status": "FAILURE", "result": {"error": data["error"]}}
+                    await _send_json(
+                        websocket,
+                        send_lock,
+                        {"status": "FAILURE", "result": {"error": data["error"]}},
                     )
                 else:
-                    await websocket.send_json(
+                    await _send_json(
+                        websocket,
+                        send_lock,
                         {
                             "status": "SUCCESS",
                             "result": {
@@ -228,7 +309,7 @@ async def _stream_query(task_id: str, pubsub, websocket: WebSocket):
                                 "answer": data.get("answer"),
                                 "sources": data.get("sources", []),
                             },
-                        }
+                        },
                     )
                 break
     finally:
@@ -260,13 +341,34 @@ async def websocket_endpoint(websocket: WebSocket):
     except (WebSocketDisconnect, json.JSONDecodeError):
         return
 
+    if not isinstance(data, dict):
+        await websocket.send_json(
+            {"status": "ERROR", "result": {"error": "Invalid message payload"}}
+        )
+        await websocket.close()
+        return
+
     msg_type = data.get("type")
-    query = (data.get("query") or "").strip()
-    session_id = data.get("session_id", "default")
+    raw_query = data.get("query")
+    query = raw_query.strip() if isinstance(raw_query, str) else ""
+
+    try:
+        session_id = validate_session_id(data.get("session_id", "default"))
+    except ValueError as e:
+        await websocket.send_json({"status": "ERROR", "result": {"error": str(e)}})
+        await websocket.close()
+        return
 
     if not query:
         await websocket.send_json(
             {"status": "ERROR", "result": {"error": "No query provided"}}
+        )
+        await websocket.close()
+        return
+
+    if len(query) > 4000:
+        await websocket.send_json(
+            {"status": "ERROR", "result": {"error": "Query exceeds maximum length"}}
         )
         await websocket.close()
         return
@@ -278,13 +380,18 @@ async def websocket_endpoint(websocket: WebSocket):
             await _poll_task(task.id, websocket)
 
         elif msg_type == "query":
+            task_id = str(uuid4())
             client = redis_lib.from_url(REDIS_BROKER_URL)
             pubsub = client.pubsub()
             # Subscribe first, dispatch second: otherwise a fast worker can
             # publish its first tokens before this listener exists.
-            await pubsub.subscribe(f"stream:{session_id}")
+            await pubsub.subscribe(f"stream:{task_id}")
             try:
-                task = run_rag_query.delay(query, session_id=session_id)
+                task = run_rag_query.apply_async(
+                    args=(query,),
+                    kwargs={"session_id": session_id},
+                    task_id=task_id,
+                )
                 await websocket.send_json({"task_id": task.id, "status": "PENDING"})
                 await _stream_query(task.id, pubsub, websocket)
             finally:

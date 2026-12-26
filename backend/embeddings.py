@@ -44,6 +44,7 @@ class EmbeddingProvider:
     def __init__(self, model: str = EMBED_MODEL):
         self.model = model
         self._dim: int | None = None
+        self._dim_lock = threading.Lock()
 
     def _embed(self, texts: list[str]) -> list[list[float]]:
         raise NotImplementedError
@@ -84,7 +85,9 @@ class EmbeddingProvider:
     def dim(self) -> int:
         """Vector width, discovered once with a probe embedding."""
         if self._dim is None:
-            self._dim = len(self.embed_one("dimension probe"))
+            with self._dim_lock:
+                if self._dim is None:
+                    self._dim = len(self.embed_one("dimension probe"))
         return self._dim
 
 
@@ -117,12 +120,27 @@ class OllamaEmbeddings(EmbeddingProvider):
 
     def __init__(self, model: str = EMBED_MODEL, base_url: str = OLLAMA_BASE):
         super().__init__(model)
+        import requests
+
         self._base_url = base_url.rstrip("/")
+        self._session = requests.Session()
+        self._orig_post = requests.api.post
+        if "/" in self.model:
+            log.warning(
+                "OllamaEmbeddings model %r looks like a Hugging Face ID (contains '/'). "
+                "Ollama model names usually do not contain '/'.",
+                self.model,
+            )
 
     def _embed(self, texts: list[str]) -> list[list[float]]:
         import requests
 
-        resp = requests.post(
+        post = (
+            requests.post
+            if requests.post is not self._orig_post
+            else self._session.post
+        )
+        resp = post(
             f"{self._base_url}/api/embed",
             json={"model": self.model, "input": texts},
             timeout=(10, 120),
@@ -166,20 +184,34 @@ def _normalise_hf_result(result, expected: int) -> list[list[float]]:
             raise ValueError("Got a single vector for a multi-text batch")
         return [result]  # type: ignore[list-item]
 
-    if isinstance(result[0], list) and result and isinstance(result[0][0], (int, float)):
-        return result
+    if isinstance(result[0], list):
+        if not result[0]:
+            raise ValueError("Unexpected empty embedding vector")
+        if isinstance(result[0][0], (int, float)):
+            return result
 
-    # Token-level output [batch][tokens][dim] → mean-pool over tokens.
-    if isinstance(result[0], list) and isinstance(result[0][0], list):
-        pooled = []
-        for seq in result:
-            width = len(seq[0])
-            sums = [0.0] * width
-            for token in seq:
-                for i, value in enumerate(token):
-                    sums[i] += value
-            pooled.append([s / len(seq) for s in sums])
-        return pooled
+        # Token-level output [batch][tokens][dim] → mean-pool over tokens.
+        if isinstance(result[0][0], list):
+            if not result[0][0]:
+                raise ValueError("Unexpected empty token embedding")
+            pooled = []
+            for seq in result:
+                if (
+                    not isinstance(seq, list)
+                    or not seq
+                    or not isinstance(seq[0], list)
+                    or not seq[0]
+                ):
+                    raise ValueError(
+                        "Unexpected empty token sequence in embedding output"
+                    )
+                width = len(seq[0])
+                sums = [0.0] * width
+                for token in seq:
+                    for i, value in enumerate(token):
+                        sums[i] += value
+                pooled.append([s / len(seq) for s in sums])
+            return pooled
 
     raise ValueError(f"Unexpected embedding format: {type(result)}")
 

@@ -11,6 +11,10 @@ import logging
 import threading
 
 from qdrant_client import QdrantClient
+try:
+    from qdrant_client.http.exceptions import UnexpectedResponse
+except ImportError:  # pragma: no cover
+    UnexpectedResponse = None
 
 from backend.config import (
     MAX_CHUNKS_PER_PAPER,
@@ -69,8 +73,15 @@ class CollectionMissing(RuntimeError):
 
 
 def _is_missing_collection(error: Exception) -> bool:
+    if UnexpectedResponse is not None and isinstance(error, UnexpectedResponse):
+        return getattr(error, "status_code", None) == 404
     text = str(error).lower()
-    return "doesn't exist" in text or "not found" in text or "404" in text
+    return (
+        "doesn't exist" in text
+        or "does not exist" in text
+        or ("collection" in text and "not found" in text)
+        or ("404" in text and "collection" in text)
+    )
 
 
 def vector_search(

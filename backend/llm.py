@@ -59,33 +59,61 @@ def generate(
 
 
 def generate_stream(
-    prompt: str, model: str = LLM_MODEL, timeout: int = LLM_TIMEOUT, **options
+    prompt: str,
+    model: str = LLM_MODEL,
+    timeout: int = LLM_TIMEOUT,
+    retries: int = 3,
+    **options,
 ) -> Iterator[str]:
     """Yield tokens as Ollama produces them."""
     payload = {"model": model, "prompt": prompt, "stream": True}
     if options:
         payload["options"] = options
 
-    try:
-        resp = requests.post(
-            f"{OLLAMA_BASE}/api/generate", json=payload, timeout=timeout, stream=True
-        )
-        resp.raise_for_status()
-    except Exception as e:  # noqa: BLE001
-        raise LLMError(f"Ollama streaming request failed: {e}") from e
-
-    for line in resp.iter_lines():
-        if not line:
-            continue
+    for attempt in range(retries):
         try:
-            data = json.loads(line)
-        except json.JSONDecodeError:
-            continue
-        token = data.get("response", "")
-        if token:
-            yield token
-        if data.get("done"):
-            break
+            with requests.post(
+                f"{OLLAMA_BASE}/api/generate",
+                json=payload,
+                timeout=(10, timeout),
+                stream=True,
+            ) as resp:
+                resp.raise_for_status()
+                try:
+                    for line in resp.iter_lines():
+                        if not line:
+                            continue
+                        try:
+                            data = json.loads(line)
+                        except json.JSONDecodeError:
+                            continue
+                        if data.get("error"):
+                            raise LLMError(str(data["error"]))
+                        token = data.get("response", "")
+                        if token:
+                            yield token
+                        if data.get("done"):
+                            break
+                except requests.RequestException as e:
+                    raise LLMError(f"Ollama streaming interrupted: {e}") from e
+                return
+        except LLMError:
+            raise
+        except requests.RequestException as e:
+            if attempt < retries - 1:
+                wait = 2**attempt
+                log.warning(
+                    "Ollama stream attempt %d/%d failed: %s. Retrying in %ss...",
+                    attempt + 1,
+                    retries,
+                    e,
+                    wait,
+                )
+                time.sleep(wait)
+                continue
+            raise LLMError(
+                f"Ollama streaming request failed after {retries} attempts: {e}"
+            ) from e
 
 
 def is_available(timeout: int = 3) -> bool:

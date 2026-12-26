@@ -46,11 +46,11 @@ def test_api_delete_single_session(monkeypatch):
 
     r1 = client.delete("/sessions/s1")
     assert r1.status_code == 200
-    assert r1.json() == {"deleted": ["s1"], "missing": []}
+    assert r1.json() == {"deleted": ["s1"], "missing": [], "failed": []}
 
     r2 = client.delete("/sessions/s1")
     assert r2.status_code == 200
-    assert r2.json() == {"deleted": [], "missing": ["s1"]}
+    assert r2.json() == {"deleted": [], "missing": ["s1"], "failed": []}
 
 
 def test_api_delete_sessions_bulk(monkeypatch):
@@ -70,4 +70,4 @@ def test_api_delete_sessions_bulk(monkeypatch):
         json={"session_ids": ["s1", "s1", "s2", "s3"]},
     )
     assert resp.status_code == 200
-    assert resp.json() == {"deleted": ["s1", "s2"], "missing": ["s3"]}
+    assert resp.json() == {"deleted": ["s1", "s2"], "missing": ["s3"], "failed": []}
