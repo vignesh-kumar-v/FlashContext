@@ -3,9 +3,13 @@ import katex from "katex";
 import "katex/dist/katex.min.css";
 
 const isHttps = window.location.protocol === "https:";
-const API_WS =
-  import.meta.env.VITE_API_WS ||
-  `${isHttps ? "wss" : "ws"}://${window.location.hostname}:8000/ws`;
+const wsProto = isHttps ? "wss" : "ws";
+const rawWs = import.meta.env.VITE_API_WS;
+const API_WS = rawWs
+  ? rawWs.startsWith("/")
+    ? `${wsProto}://${window.location.host}${rawWs}`
+    : rawWs
+  : `${wsProto}://${window.location.hostname}:8000/ws`;
 const API_HTTP =
   import.meta.env.VITE_API_HTTP ||
   `${isHttps ? "https" : "http"}://${window.location.hostname}:8000`;
@@ -367,9 +371,36 @@ function SourceList({ sources }) {
 const STORAGE_KEY_SESSIONS = "flashcontext.sessions.v1";
 const STORAGE_KEY_ACTIVE = "flashcontext.activeSession.v1";
 
+function formatSessionTitle(text, maxLen = 42) {
+  if (typeof text !== "string") return "";
+  const cleaned = text.replace(/\s+/g, " ").trim();
+  if (!cleaned) return "";
+  const capitalized = cleaned.charAt(0).toUpperCase() + cleaned.slice(1);
+  if (capitalized.length <= maxLen) return capitalized;
+  const sliced = capitalized.slice(0, maxLen);
+  const lastSpace = sliced.lastIndexOf(" ");
+  const trimmed = lastSpace > maxLen * 0.6 ? sliced.slice(0, lastSpace) : sliced;
+  return `${trimmed.replace(/[.,;:!?-]+$/, "")}…`;
+}
+
+function getSessionTitle(session) {
+  if (!session) return "New session";
+  if (typeof session.title === "string" && session.title.trim()) {
+    return session.title.trim();
+  }
+  const firstUserMsg = session.messages?.find(
+    (m) => m?.role === "user" && typeof m.content === "string" && m.content.trim()
+  );
+  if (firstUserMsg) {
+    return formatSessionTitle(firstUserMsg.content);
+  }
+  return "New session";
+}
+
 function createSession() {
   return {
     id: generateId(),
+    title: "",
     messages: [],
     dbReady: false,
     showWelcome: true,
@@ -390,8 +421,18 @@ function loadPersistedState() {
             typeof entry.id === "string" &&
             Array.isArray(entry.messages)
           ) {
+            const firstUserMsg = entry.messages.find(
+              (m) => m?.role === "user" && typeof m.content === "string" && m.content.trim()
+            );
+            const title =
+              typeof entry.title === "string" && entry.title.trim()
+                ? entry.title.trim()
+                : firstUserMsg
+                  ? formatSessionTitle(firstUserMsg.content)
+                  : "";
             valid[id] = {
               id: entry.id,
+              title,
               messages: entry.messages,
               dbReady: Boolean(entry.dbReady),
               showWelcome:
@@ -459,14 +500,22 @@ export default function App() {
           for (const item of items) {
             const id = item?.session_id;
             if (typeof id !== "string" || !id) continue;
+            const remoteTitle =
+              typeof item?.title === "string" && item.title.trim()
+                ? formatSessionTitle(item.title)
+                : "";
             if (id in next) {
-              if (!next[id].dbReady) {
-                next[id] = { ...next[id], dbReady: true };
+              const updates = {};
+              if (!next[id].dbReady) updates.dbReady = true;
+              if (!next[id].title && remoteTitle) updates.title = remoteTitle;
+              if (Object.keys(updates).length > 0) {
+                next[id] = { ...next[id], ...updates };
                 changed = true;
               }
             } else {
               next[id] = {
                 id,
+                title: remoteTitle,
                 messages: [],
                 dbReady: true,
                 showWelcome: false,
@@ -620,9 +669,15 @@ export default function App() {
     setSessions((prev) => {
       const target = prev[targetId];
       if (!target) return prev;
+      const shouldSetTitle =
+        !target.title && message?.role === "user" && typeof message.content === "string";
       return {
         ...prev,
-        [targetId]: { ...target, messages: [...target.messages, message] },
+        [targetId]: {
+          ...target,
+          title: shouldSetTitle ? formatSessionTitle(message.content) : target.title,
+          messages: [...target.messages, message],
+        },
       };
     });
   }, []);
@@ -1063,6 +1118,7 @@ function Header({
                   <div className="max-h-64 overflow-y-auto">
                     {sessionList.map((s) => {
                       const checked = selectedIds.includes(s.id);
+                      const label = getSessionTitle(s);
                       return (
                         <div
                           key={s.id}
@@ -1077,18 +1133,19 @@ function Header({
                             checked={checked}
                             disabled={busy}
                             onChange={() => toggleSelect(s.id)}
-                            aria-label={`Select session ${s.id}`}
+                            aria-label={`Select session ${label}`}
                             className="w-3.5 h-3.5 rounded border-gray-600 bg-gray-900/60 accent-rose-500 cursor-pointer shrink-0 disabled:opacity-40"
                           />
                           <button
                             type="button"
                             onClick={() => { onSwitchSession(s.id); setOpen(false); }}
+                            title={`${label} (${s.id})`}
                             className="flex-1 min-w-0 text-left flex items-center justify-between gap-2"
                           >
                             <span className="flex items-center gap-2 min-w-0">
-                              <code className="font-mono text-[10px] bg-gray-800/50 px-1.5 py-0.5 rounded truncate">
-                                {s.id}
-                              </code>
+                              <span className="truncate font-medium">
+                                {label}
+                              </span>
                               {s.dbReady && <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0" />}
                             </span>
                             <span className="text-gray-600 text-[10px] shrink-0">
@@ -1103,8 +1160,8 @@ function Header({
                               onDeleteSession(s.id);
                               if (sessionList.length <= 2) setOpen(false);
                             }}
-                            title={`Delete session ${s.id}`}
-                            aria-label={`Delete session ${s.id}`}
+                            title={`Delete session ${label}`}
+                            aria-label={`Delete session ${label}`}
                             className="p-1 rounded text-gray-500 hover:text-rose-400 hover:bg-rose-500/15 transition-colors shrink-0 disabled:opacity-40"
                           >
                             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
@@ -1148,14 +1205,19 @@ function Header({
             )}
           </div>
         )}
-        <div className="flex items-center gap-1 text-gray-400">
-          <code className="font-mono text-[10px] bg-gray-800/50 px-2 py-0.5 rounded text-rose-400">{sessionId}</code>
+        <div className="flex items-center gap-1 text-gray-400 min-w-0">
+          <span
+            title={`Session ID: ${sessionId}`}
+            className="text-[11px] font-medium bg-gray-800/50 px-2.5 py-1 rounded-full text-rose-300 max-w-[180px] truncate"
+          >
+            {getSessionTitle(sessions[activeSession])}
+          </span>
           <button
             type="button"
             disabled={busy}
             onClick={() => onDeleteSession(sessionId)}
-            title={`Delete session ${sessionId}`}
-            aria-label={`Delete session ${sessionId}`}
+            title={`Delete session ${getSessionTitle(sessions[activeSession])}`}
+            aria-label={`Delete session ${getSessionTitle(sessions[activeSession])}`}
             className="p-1 rounded text-gray-500 hover:text-rose-400 hover:bg-rose-500/15 transition-colors disabled:opacity-40"
           >
             <svg className="w-3.5 h-3.5" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>

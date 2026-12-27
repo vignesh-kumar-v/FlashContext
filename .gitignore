@@ -27,6 +27,7 @@ downloaded_pdfs/
 processed_texts/
 qdrant_storage/
 document_index/
+dump.rdb
 
 # Logs
 *.log

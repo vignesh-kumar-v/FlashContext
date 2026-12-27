@@ -93,10 +93,29 @@ def test_list_session_collections_filters_and_sorts():
         def get_collection(self, name):
             return ColInfo({"papers_alpha": 42, "papers_beta": 100}[name])
 
+        def scroll(self, collection_name, limit=1, with_payload=True, with_vectors=False):
+            class Rec:
+                def __init__(self, title):
+                    self.payload = {"title": title}
+
+            titles = {
+                "papers_alpha": "Attention Is All You Need",
+                "papers_beta": "Retrieval-Augmented Generation",
+            }
+            return [Rec(titles[collection_name])], None
+
     result = list_session_collections(client=FakeListQdrant())
     assert result == [
-        {"session_id": "alpha", "points_count": 42},
-        {"session_id": "beta", "points_count": 100},
+        {
+            "session_id": "alpha",
+            "points_count": 42,
+            "title": "Attention Is All You Need",
+        },
+        {
+            "session_id": "beta",
+            "points_count": 100,
+            "title": "Retrieval-Augmented Generation",
+        },
     ]
 
 
@@ -104,12 +123,14 @@ def test_api_list_sessions_ok_and_error(monkeypatch):
     monkeypatch.setattr(
         main,
         "list_session_collections",
-        lambda: [{"session_id": "abc123", "points_count": 55}],
+        lambda: [{"session_id": "abc123", "points_count": 55, "title": "Paper Title"}],
     )
     client = TestClient(main.app)
     resp = client.get("/sessions")
     assert resp.status_code == 200
-    assert resp.json() == [{"session_id": "abc123", "points_count": 55}]
+    assert resp.json() == [
+        {"session_id": "abc123", "points_count": 55, "title": "Paper Title"}
+    ]
 
     def boom():
         raise RuntimeError("qdrant offline")

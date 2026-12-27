@@ -89,6 +89,7 @@ class DeleteSessionsResponse(BaseModel):
 class SessionInfo(BaseModel):
     session_id: str
     points_count: int | None = None
+    title: str | None = None
 
 
 # ── HTTP ─────────────────────────────────────────────────────────────

@@ -220,6 +220,7 @@ def list_session_collections(client: QdrantClient | None = None) -> list[dict]:
             continue
 
         points_count: int | None = None
+        sample_title: str | None = None
         if hasattr(qdrant, "get_collection"):
             try:
                 info = qdrant.get_collection(name)
@@ -228,8 +229,26 @@ def list_session_collections(client: QdrantClient | None = None) -> list[dict]:
                     points_count = count
             except Exception:  # noqa: BLE001
                 points_count = None
+        if hasattr(qdrant, "scroll"):
+            try:
+                records, _ = qdrant.scroll(
+                    collection_name=name, limit=1, with_payload=True, with_vectors=False
+                )
+                if records:
+                    payload = getattr(records[0], "payload", None) or {}
+                    title = payload.get("title")
+                    if isinstance(title, str) and title.strip():
+                        sample_title = title.strip()
+            except Exception:  # noqa: BLE001
+                sample_title = None
 
-        sessions.append({"session_id": session_id, "points_count": points_count})
+        sessions.append(
+            {
+                "session_id": session_id,
+                "points_count": points_count,
+                "title": sample_title,
+            }
+        )
 
     sessions.sort(key=lambda item: item["session_id"])
     return sessions

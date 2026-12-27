@@ -23,7 +23,11 @@ CrossEncoder('cross-encoder/ms-marco-MiniLM-L-6-v2', max_length=512)"
 
 COPY . .
 
-RUN mkdir -p downloaded_papers qdrant_storage
+RUN useradd --create-home --uid 1000 appuser \
+    && mkdir -p downloaded_papers qdrant_storage /opt/models \
+    && chown -R appuser:appuser /app /opt/models
+
+USER appuser
 
 EXPOSE 8000
 
